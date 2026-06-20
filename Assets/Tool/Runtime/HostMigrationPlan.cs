@@ -9,16 +9,26 @@ namespace PurrNet.HostMigration
         [SerializeField] private HostMigrationDecision _decision;
         [SerializeField] private PlayerID _localPlayer;
         [SerializeField] private PlayerID _promotedPlayer;
-        [SerializeField] private HostMigrationEndpoint _endpoint;
+        [SerializeField] private HostMigrationTarget _target;
+        [SerializeField] private HostMigrationTransportAdapter _transportAdapter;
         [SerializeField] private string _reason;
 
         public HostMigrationPlan(HostMigrationDecision decision, PlayerID localPlayer,
             PlayerID promotedPlayer, HostMigrationEndpoint endpoint, string reason)
+            : this(decision, localPlayer, promotedPlayer, HostMigrationTarget.FromEndpoint(endpoint),
+                null, reason)
+        {
+        }
+
+        public HostMigrationPlan(HostMigrationDecision decision, PlayerID localPlayer,
+            PlayerID promotedPlayer, HostMigrationTarget target,
+            HostMigrationTransportAdapter transportAdapter, string reason)
         {
             _decision = decision;
             _localPlayer = localPlayer;
             _promotedPlayer = promotedPlayer;
-            _endpoint = endpoint;
+            _target = target;
+            _transportAdapter = transportAdapter;
             _reason = reason ?? string.Empty;
         }
 
@@ -28,7 +38,11 @@ namespace PurrNet.HostMigration
 
         public PlayerID promotedPlayer => _promotedPlayer;
 
-        public HostMigrationEndpoint endpoint => _endpoint;
+        public HostMigrationTarget target => _target;
+
+        public HostMigrationEndpoint endpoint => _target.endpoint;
+
+        public HostMigrationTransportAdapter transportAdapter => _transportAdapter;
 
         public string reason => _reason;
 

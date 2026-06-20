@@ -1,0 +1,22 @@
+{
+    "name": "PurrNet.HostMigration.Tests.EditMode",
+    "rootNamespace": "PurrNet.HostMigration.Tests",
+    "references": [
+        "PurrNet.HostMigration.Runtime",
+        "PurrNet.Runtime"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ],
+    "noEngineReferences": false
+}

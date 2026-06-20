@@ -9,6 +9,12 @@ namespace PurrNet.HostMigration
         [SerializeField] private ulong _playerId;
         [SerializeField] private HostMigrationEndpoint _endpoint;
 
+        public HostMigrationEndpointEntry(ulong playerId, HostMigrationEndpoint endpoint)
+        {
+            _playerId = playerId;
+            _endpoint = endpoint;
+        }
+
         public ulong playerId => _playerId;
 
         public HostMigrationEndpoint endpoint => _endpoint;
@@ -20,6 +26,17 @@ namespace PurrNet.HostMigration
         [SerializeField] private HostMigrationEndpointEntry[] _entries = Array.Empty<HostMigrationEndpointEntry>();
         [SerializeField] private bool _useFallbackEndpoint;
         [SerializeField] private HostMigrationEndpoint _fallbackEndpoint = new HostMigrationEndpoint("127.0.0.1", 7777);
+
+        internal void SetEntries(params HostMigrationEndpointEntry[] entries)
+        {
+            _entries = entries ?? Array.Empty<HostMigrationEndpointEntry>();
+        }
+
+        internal void SetFallbackEndpoint(HostMigrationEndpoint endpoint, bool enabled)
+        {
+            _fallbackEndpoint = endpoint;
+            _useFallbackEndpoint = enabled;
+        }
 
         public override bool TryGetEndpoint(HostMigrationContext context, PlayerID promotedPlayer,
             out HostMigrationEndpoint endpoint)

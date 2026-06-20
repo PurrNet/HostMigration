@@ -11,20 +11,18 @@ namespace PurrNet.HostMigration
     public sealed class HostMigrationOrchestrator : MonoBehaviour
     {
         [SerializeField] private NetworkManager _networkManager;
+        [HostMigrationOptional("When empty, the lowest connected client player ID is selected.")]
         [SerializeField] private HostMigrationStrategy _strategy;
-        [SerializeField] private HostMigrationEndpointProvider _endpointProvider;
+        [HostMigrationOptional("When empty, PurrNet promotion or transfer is called without transport preparation.")]
+        [SerializeField] private HostMigrationTransportAdapter _transportAdapter;
 
         [Header("Automation")]
         [SerializeField] private bool _migrateAutomaticallyOnDisconnect = true;
         [SerializeField] private bool _ignoreClientRequestedDisconnects = true;
-        [SerializeField] private bool _requireEndpointForTransfer;
         [SerializeField, Min(0f)] private float _migrationDelaySeconds = 0.25f;
 
-        [Header("Events")]
-        [SerializeField] private HostMigrationPlanEvent _onPlanSelected = new HostMigrationPlanEvent();
-        [SerializeField] private HostMigrationPlanEvent _onBeforePromote = new HostMigrationPlanEvent();
-        [SerializeField] private HostMigrationPlanEvent _onBeforeTransfer = new HostMigrationPlanEvent();
-        [SerializeField] private HostMigrationFailureEvent _onMigrationFailed = new HostMigrationFailureEvent();
+        [Header("Host Handoff")]
+        [SerializeField, Min(0f)] private float _hostHandoffDisconnectDelaySeconds = 0.5f;
 
         private readonly List<PlayerID> _cachedPlayers = new List<PlayerID>();
 
@@ -37,6 +35,8 @@ namespace PurrNet.HostMigration
         private bool _wasHost;
         private bool _hasLastClientDisconnectReason;
         private DisconnectReason _lastClientDisconnectReason;
+        private bool _hasHandoffRequest;
+        private HostMigrationHandoffRequest _handoffRequest;
 
         public event Action<HostMigrationPlan> planSelected;
         public event Action<HostMigrationPlan> beforePromote;
@@ -44,6 +44,50 @@ namespace PurrNet.HostMigration
         public event Action<string> migrationFailed;
 
         public HostMigrationPlan lastPlan { get; private set; }
+
+        internal NetworkManager networkManager
+        {
+            get => _networkManager;
+            set
+            {
+                if (_networkManager == value)
+                    return;
+
+                UnbindNetworkManager();
+                _networkManager = value;
+                BindNetworkManager();
+            }
+        }
+
+        internal HostMigrationTransportAdapter transportAdapter
+        {
+            get => _transportAdapter;
+            set => _transportAdapter = value;
+        }
+
+        internal bool migrateAutomaticallyOnDisconnect
+        {
+            get => _migrateAutomaticallyOnDisconnect;
+            set => _migrateAutomaticallyOnDisconnect = value;
+        }
+
+        internal bool ignoreClientRequestedDisconnects
+        {
+            get => _ignoreClientRequestedDisconnects;
+            set => _ignoreClientRequestedDisconnects = value;
+        }
+
+        internal float migrationDelaySeconds
+        {
+            get => _migrationDelaySeconds;
+            set => _migrationDelaySeconds = Mathf.Max(0f, value);
+        }
+
+        internal float hostHandoffDisconnectDelaySeconds
+        {
+            get => _hostHandoffDisconnectDelaySeconds;
+            set => _hostHandoffDisconnectDelaySeconds = Mathf.Max(0f, value);
+        }
 
         public bool isMigrating
         {
@@ -55,6 +99,11 @@ namespace PurrNet.HostMigration
                 return _networkManager &&
                        (_networkManager.isPromotingToServer || _networkManager.isTranferingToNewServer);
             }
+        }
+
+        internal void Reset()
+        {
+            _networkManager = GetComponent<NetworkManager>();
         }
 
         private void Awake()
@@ -69,7 +118,6 @@ namespace PurrNet.HostMigration
 
         private void Start()
         {
-            BindNetworkManager();
             CaptureSnapshot();
         }
 
@@ -103,9 +151,104 @@ namespace PurrNet.HostMigration
             _migrationRoutine = StartCoroutine(RunMigration());
         }
 
+        public void BeginHostHandoff()
+        {
+            if (!isActiveAndEnabled || isMigrating)
+                return;
+
+            BindNetworkManager();
+
+            if (!_networkManager)
+            {
+                ReportFailure("Host handoff cannot start because no NetworkManager is assigned.");
+                return;
+            }
+
+            if (!_networkManager.isServer || !_networkManager.isClient)
+            {
+                ReportFailure("Host handoff can only be started by an active host.");
+                return;
+            }
+
+            if (!TryCreateHostHandoffPlan(out var plan, out var failure))
+            {
+                ReportFailure(failure);
+                return;
+            }
+
+            lastPlan = plan;
+            RaisePlanSelected(plan);
+
+            var request = new HostMigrationHandoffRequest(_cachedLocalPlayer, plan.promotedPlayer);
+            _networkManager.SendToAll(request, Channel.ReliableOrdered);
+
+            _migrationRoutine = StartCoroutine(RunHostHandoff());
+        }
+
+        public void SimulateLostHost()
+        {
+            if (!isActiveAndEnabled || isMigrating)
+                return;
+
+            BindNetworkManager();
+
+            if (!_networkManager)
+            {
+                ReportFailure("Lost host simulation cannot start because no NetworkManager is assigned.");
+                return;
+            }
+
+            if (_networkManager.isServer)
+            {
+                ReportFailure("Lost host simulation can only run on a client-only instance. Use Begin Host Handoff on the host.");
+                return;
+            }
+
+            _hadConnectedClient = true;
+            _lastClientDisconnectReason = DisconnectReason.ServerRequest;
+            _hasLastClientDisconnectReason = true;
+            BeginMigration();
+        }
+
         public bool TryCreatePlan(out HostMigrationPlan plan)
         {
             return TryCreatePlan(out plan, out _);
+        }
+
+        internal bool TryCreateHostHandoffPlan(out HostMigrationPlan plan)
+        {
+            return TryCreateHostHandoffPlan(out plan, out _);
+        }
+
+        internal void RecordClientConnectionState(ConnectionState state)
+        {
+            OnClientConnectionState(state);
+        }
+
+        internal void RecordTransportDisconnected(Connection conn, DisconnectReason reason, bool asServer)
+        {
+            OnTransportDisconnected(conn, reason, asServer);
+        }
+
+        internal void RecordPlayerJoined(PlayerID player, bool isReconnect = false, bool asServer = false)
+        {
+            OnPlayerJoined(player, isReconnect, asServer);
+        }
+
+        internal void RecordPlayerLeft(PlayerID player, bool asServer = false)
+        {
+            OnPlayerLeft(player, asServer);
+        }
+
+        internal void RecordLocalPlayer(PlayerID player)
+        {
+            OnLocalPlayerReceivedId(player);
+        }
+
+        internal void RecordHandoffRequest(HostMigrationHandoffRequest request)
+        {
+            _handoffRequest = request;
+            _hasHandoffRequest = true;
         }
 
         private IEnumerator RunMigration()
@@ -113,23 +256,45 @@ namespace PurrNet.HostMigration
             if (_migrationDelaySeconds > 0f)
                 yield return new WaitForSecondsRealtime(_migrationDelaySeconds);
 
-            if (!TryCreatePlan(out var plan, out var failure))
+            if (!TryCreatePlan(out var plan, out var failure, out var context))
             {
+                ClearHandoffRequest();
                 ReportFailure(failure);
                 _migrationRoutine = null;
                 yield break;
             }
 
+            ClearHandoffRequest();
             lastPlan = plan;
             RaisePlanSelected(plan);
 
             if (plan.shouldPromote)
             {
+                var preparation = new HostMigrationPreparationResult();
+                yield return PreparePromotion(plan, context, preparation);
+
+                if (!preparation.succeeded)
+                {
+                    ReportFailure(preparation.failure);
+                    _migrationRoutine = null;
+                    yield break;
+                }
+
                 RaiseBeforePromote(plan);
                 _networkManager.PromoteToServer();
             }
             else if (plan.shouldTransfer)
             {
+                var preparation = new HostMigrationPreparationResult();
+                yield return PrepareTransfer(plan, context, preparation);
+
+                if (!preparation.succeeded)
+                {
+                    ReportFailure(preparation.failure);
+                    _migrationRoutine = null;
+                    yield break;
+                }
+
                 RaiseBeforeTransfer(plan);
                 _networkManager.TransferToNewServer();
             }
@@ -141,19 +306,90 @@ namespace PurrNet.HostMigration
             _migrationRoutine = null;
         }
 
+        private IEnumerator RunHostHandoff()
+        {
+            if (_hostHandoffDisconnectDelaySeconds > 0f)
+                yield return new WaitForSecondsRealtime(_hostHandoffDisconnectDelaySeconds);
+
+            if (_networkManager)
+            {
+                _networkManager.StopClient();
+                _networkManager.StopServer();
+            }
+
+            _migrationRoutine = null;
+        }
+
         private bool TryCreatePlan(out HostMigrationPlan plan, out string failure)
         {
+            return TryCreatePlan(out plan, out failure, out _);
+        }
+
+        private bool TryCreatePlan(out HostMigrationPlan plan, out string failure,
+            out HostMigrationContext context)
+        {
+            var hasForcedPromotedPlayer = _hasHandoffRequest && !_handoffRequest.promotedPlayer.isServer;
+            var forcedPromotedPlayer = hasForcedPromotedPlayer ? _handoffRequest.promotedPlayer : default;
+            var hasExcludedPlayer = _hasHandoffRequest && !_handoffRequest.leavingHostPlayer.isServer;
+            var excludedPlayer = hasExcludedPlayer ? _handoffRequest.leavingHostPlayer : default;
+
+            return TryCreatePlan(out plan, out failure, out context,
+                hasExcludedPlayer, excludedPlayer,
+                hasForcedPromotedPlayer, forcedPromotedPlayer);
+        }
+
+        private bool TryCreateHostHandoffPlan(out HostMigrationPlan plan, out string failure)
+        {
             plan = null;
-            failure = null;
 
             BindNetworkManager();
             CaptureSnapshot();
 
             if (!_networkManager)
             {
+                failure = "Host handoff cannot start because no NetworkManager is assigned.";
+                return false;
+            }
+
+            if (!_hasLocalPlayer)
+            {
+                failure = "Host handoff cannot start because the local player ID was not cached.";
+                return false;
+            }
+
+            if (!TryCreatePlan(out plan, out failure, out _,
+                    true, _cachedLocalPlayer,
+                    false, default))
+                return false;
+
+            if (plan.promotedPlayer == _cachedLocalPlayer)
+            {
+                failure = "Host handoff selected the leaving host as the promoted player.";
+                plan = null;
+                return false;
+            }
+
+            return true;
+        }
+
+        private bool TryCreatePlan(out HostMigrationPlan plan, out string failure,
+            out HostMigrationContext context,
+            bool hasExcludedPlayer, PlayerID excludedPlayer,
+            bool hasForcedPromotedPlayer, PlayerID forcedPromotedPlayer)
+        {
+            plan = null;
+            failure = null;
+            context = null;
+
+            BindNetworkManager();
+
+            if (!_networkManager)
+            {
                 failure = "Host migration cannot start because no NetworkManager is assigned.";
                 return false;
             }
+
+            CaptureSnapshot();
 
             if (!_hasLocalPlayer)
             {
@@ -162,14 +398,13 @@ namespace PurrNet.HostMigration
             }
 
             var players = BuildPlayerSnapshot();
-            var context = new HostMigrationContext(_networkManager, _cachedLocalPlayer, _hasLocalPlayer,
+            context = new HostMigrationContext(_networkManager, _cachedLocalPlayer, _hasLocalPlayer,
                 players, _wasHost, _networkManager.clientState, _networkManager.serverState);
 
-            if (!TrySelectPromotedPlayer(context, out var promotedPlayer))
-            {
-                failure = "Host migration could not select a promoted player.";
+            if (!TrySelectPromotedPlayer(context, hasExcludedPlayer, excludedPlayer,
+                    hasForcedPromotedPlayer, forcedPromotedPlayer,
+                    out var promotedPlayer, out failure))
                 return false;
-            }
 
             if (promotedPlayer.isServer)
             {
@@ -181,28 +416,131 @@ namespace PurrNet.HostMigration
                 ? HostMigrationDecision.PromoteToServer
                 : HostMigrationDecision.TransferToServer;
 
-            var endpoint = default(HostMigrationEndpoint);
-            if (_endpointProvider)
-                _endpointProvider.TryGetEndpoint(context, promotedPlayer, out endpoint);
-
-            if (decision == HostMigrationDecision.TransferToServer &&
-                _requireEndpointForTransfer && !endpoint.isValid)
+            var target = default(HostMigrationTarget);
+            if (_transportAdapter)
             {
-                failure = $"Host migration selected player {promotedPlayer}, but no endpoint was available.";
-                return false;
+                if (!_transportAdapter.CanHandle(context))
+                {
+                    failure = $"Host migration transport adapter '{_transportAdapter.name}' cannot handle the current context.";
+                    return false;
+                }
+
+                var targetCreated = decision == HostMigrationDecision.PromoteToServer
+                    ? _transportAdapter.TryCreatePromotionTarget(context, promotedPlayer, out target, out failure)
+                    : _transportAdapter.TryCreateTransferTarget(context, promotedPlayer, out target, out failure);
+
+                if (!targetCreated)
+                    return false;
             }
 
-            plan = new HostMigrationPlan(decision, _cachedLocalPlayer, promotedPlayer, endpoint,
+            plan = new HostMigrationPlan(decision, _cachedLocalPlayer, promotedPlayer, target, _transportAdapter,
                 _strategy ? _strategy.name : "Lowest player ID");
             return true;
         }
 
-        private bool TrySelectPromotedPlayer(HostMigrationContext context, out PlayerID promotedPlayer)
+        private static IEnumerator PreparePromotion(HostMigrationPlan plan, HostMigrationContext context,
+            HostMigrationPreparationResult result)
         {
-            if (_strategy)
-                return _strategy.TrySelectPromotedPlayer(context, out promotedPlayer);
+            if (!plan.transportAdapter)
+            {
+                result.Succeed();
+                yield break;
+            }
 
-            return HostMigrationStrategy.TrySelectLowestClientPlayer(context, out promotedPlayer);
+            yield return plan.transportAdapter.PreparePromotion(plan, context, result);
+        }
+
+        private static IEnumerator PrepareTransfer(HostMigrationPlan plan, HostMigrationContext context,
+            HostMigrationPreparationResult result)
+        {
+            if (!plan.transportAdapter)
+            {
+                result.Succeed();
+                yield break;
+            }
+
+            yield return plan.transportAdapter.PrepareTransfer(plan, context, result);
+        }
+
+        private bool TrySelectPromotedPlayer(HostMigrationContext context,
+            bool hasExcludedPlayer, PlayerID excludedPlayer,
+            bool hasForcedPromotedPlayer, PlayerID forcedPromotedPlayer,
+            out PlayerID promotedPlayer, out string failure)
+        {
+            failure = null;
+
+            if (hasForcedPromotedPlayer)
+            {
+                promotedPlayer = forcedPromotedPlayer;
+
+                if (promotedPlayer.isServer)
+                {
+                    failure = "Host migration handoff selected the server pseudo-player instead of a client.";
+                    return false;
+                }
+
+                if (hasExcludedPlayer && promotedPlayer == excludedPlayer)
+                {
+                    failure = $"Host migration handoff selected excluded player {promotedPlayer}.";
+                    return false;
+                }
+
+                if (!context.ContainsPlayer(promotedPlayer))
+                {
+                    failure = $"Host migration handoff selected player {promotedPlayer}, but that player was not in the cached player snapshot.";
+                    return false;
+                }
+
+                return true;
+            }
+
+            if (_strategy)
+            {
+                if (!_strategy.TrySelectPromotedPlayer(context, out promotedPlayer))
+                {
+                    failure = "Host migration could not select a promoted player.";
+                    return false;
+                }
+
+                if (hasExcludedPlayer && promotedPlayer == excludedPlayer)
+                {
+                    failure = $"Host migration selected excluded player {promotedPlayer}.";
+                    return false;
+                }
+
+                return true;
+            }
+
+            if (TrySelectLowestClientPlayer(context, hasExcludedPlayer, excludedPlayer, out promotedPlayer))
+                return true;
+
+            failure = "Host migration could not select a promoted player.";
+            return false;
+        }
+
+        private static bool TrySelectLowestClientPlayer(HostMigrationContext context,
+            bool hasExcludedPlayer, PlayerID excludedPlayer, out PlayerID promotedPlayer)
+        {
+            promotedPlayer = default;
+
+            if (context == null)
+                return false;
+
+            for (int i = 0; i < context.players.Count; i++)
+            {
+                var player = context.players[i];
+
+                if (player.isServer)
+                    continue;
+
+                if (hasExcludedPlayer && player == excludedPlayer)
+                    continue;
+
+                if (promotedPlayer.isServer || player.id.value < promotedPlayer.id.value)
+                    promotedPlayer = player;
+            }
+
+            return !promotedPlayer.isServer;
         }
 
         private PlayerID[] BuildPlayerSnapshot()
@@ -225,9 +563,6 @@ namespace PurrNet.HostMigration
 
         private void BindNetworkManager()
         {
-            if (!_networkManager)
-                _networkManager = GetComponent<NetworkManager>() ?? GetComponentInParent<NetworkManager>() ?? NetworkManager.main;
-
             if (_boundNetworkManager == _networkManager)
                 return;
 
@@ -241,6 +576,7 @@ namespace PurrNet.HostMigration
             _boundNetworkManager.onPlayerJoined += OnPlayerJoined;
             _boundNetworkManager.onPlayerLeft += OnPlayerLeft;
             _boundNetworkManager.onLocalPlayerReceivedID += OnLocalPlayerReceivedId;
+            _boundNetworkManager.Subscribe<HostMigrationHandoffRequest>(OnHandoffRequest, false);
 
             BindTransport();
             CaptureSnapshot();
@@ -248,9 +584,12 @@ namespace PurrNet.HostMigration
 
         private void UnbindNetworkManager()
         {
+            UnbindTransport();
+
             if (!_boundNetworkManager)
                 return;
 
+            _boundNetworkManager.Unsubscribe<HostMigrationHandoffRequest>(OnHandoffRequest, false);
             _boundNetworkManager.onClientConnectionState -= OnClientConnectionState;
             _boundNetworkManager.onPlayerJoined -= OnPlayerJoined;
             _boundNetworkManager.onPlayerLeft -= OnPlayerLeft;
@@ -307,6 +646,20 @@ namespace PurrNet.HostMigration
             BeginMigration();
         }
 
+        private void OnHandoffRequest(PlayerID sender, HostMigrationHandoffRequest request, bool asServer)
+        {
+            if (asServer)
+                return;
+
+            CaptureSnapshot();
+
+            if (_hasLocalPlayer && _cachedLocalPlayer == request.leavingHostPlayer)
+                return;
+
+            RecordHandoffRequest(request);
+            BeginMigration();
+        }
+
         private void OnTransportDisconnected(Connection conn, DisconnectReason reason, bool asServer)
         {
             if (asServer)
@@ -318,11 +671,13 @@ namespace PurrNet.HostMigration
 
         private void OnPlayerJoined(PlayerID player, bool isReconnect, bool asServer)
         {
+            AddCachedPlayer(player);
             CaptureSnapshot();
         }
 
         private void OnPlayerLeft(PlayerID player, bool asServer)
         {
+            RemoveCachedPlayer(player);
             CaptureSnapshot();
         }
 
@@ -330,6 +685,7 @@ namespace PurrNet.HostMigration
         {
             _cachedLocalPlayer = player;
             _hasLocalPlayer = !player.isServer;
+            AddCachedPlayer(player);
             CaptureSnapshot();
         }
 
@@ -368,22 +724,45 @@ namespace PurrNet.HostMigration
                 _cachedPlayers.Add(_cachedLocalPlayer);
         }
 
+        private void AddCachedPlayer(PlayerID player)
+        {
+            if (player.isServer || Contains(_cachedPlayers, player))
+                return;
+
+            _cachedPlayers.Add(player);
+        }
+
+        private void RemoveCachedPlayer(PlayerID player)
+        {
+            if (player.isServer)
+                return;
+
+            for (int i = _cachedPlayers.Count - 1; i >= 0; i--)
+            {
+                if (_cachedPlayers[i] == player)
+                    _cachedPlayers.RemoveAt(i);
+            }
+        }
+
+        private void ClearHandoffRequest()
+        {
+            _handoffRequest = default;
+            _hasHandoffRequest = false;
+        }
+
         private void RaisePlanSelected(HostMigrationPlan plan)
         {
             planSelected?.Invoke(plan);
-            _onPlanSelected?.Invoke(plan);
         }
 
         private void RaiseBeforePromote(HostMigrationPlan plan)
         {
             beforePromote?.Invoke(plan);
-            _onBeforePromote?.Invoke(plan);
         }
 
         private void RaiseBeforeTransfer(HostMigrationPlan plan)
         {
             beforeTransfer?.Invoke(plan);
-            _onBeforeTransfer?.Invoke(plan);
         }
 
         private void ReportFailure(string reason)
@@ -393,7 +772,6 @@ namespace PurrNet.HostMigration
 
             Debug.LogWarning(reason, this);
             migrationFailed?.Invoke(reason);
-            _onMigrationFailed?.Invoke(reason);
         }
 
         private static bool Contains(List<PlayerID> players, PlayerID player)

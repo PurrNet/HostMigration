@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using PurrNet.Transports;
+
+[assembly: InternalsVisibleTo("PurrNet.HostMigration.Tests.EditMode")]
 
 namespace PurrNet.HostMigration
 {
