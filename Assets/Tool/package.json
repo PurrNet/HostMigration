@@ -1,17 +1,18 @@
 {
-  "name": "dev.purrnet.template",
-  "version": "1.0.0",
+  "name": "dev.purrnet.host-migration",
+  "version": "0.1.0-preview.1",
+  "displayName": "PurrNet Host Migration",
+  "description": "Transport-agnostic host migration orchestration helpers for PurrNet.",
   "author": {
     "name": "PurrNet Team",
     "url": "https://purrnet.dev/"
   },
-  "description": "A tool template",
-  "displayName": "PurrTool",
-  "documentationUrl": "https://purrnet.gitbook.io/",
   "hideInEditor": false,
   "keywords": [
     "purrnet",
     "networking",
-    "multiplayer"
-  ]
+    "multiplayer",
+    "host-migration"
+  ],
+  "dependencies": {}
 }
