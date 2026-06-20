@@ -1,0 +1,509 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using PurrNet.HostMigration;
+using PurrNet.HostMigration.Tests.PlayMode;
+using PurrNet.Transports;
+using UnityEditor;
+using UnityEditor.Build.Reporting;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace PurrNet.HostMigration.Tests.PlayMode.Editor
+{
+    public static class HostMigrationPlayModeProcessTestCommand
+    {
+        private const string ScenePath = "Assets/Tests/PlayMode/Generated/HostMigrationProcessHarness.unity";
+        private const string AdapterAssetPath = "Assets/Tests/PlayMode/Generated/HostMigrationProcessTransportAdapter.asset";
+        private const string HostMigrationRulesGuid = "b3cc9b883bf37db4c95ae5b62c48ffc7";
+        private const string NetworkPrefabsPath = "Assets/Prefabs/NetworkPrefabs.asset";
+        private const int DefaultClientCount = 3;
+        private const int DefaultHandoffs = 2;
+        private const int DefaultTimeoutSeconds = 120;
+
+        public static void Run()
+        {
+            var resultsRoot = GetArgument("-hostMigrationProcessResults") ??
+                              Path.GetFullPath("Build/hostmigration-playmode-process");
+            var scenario = GetArgument("-hostMigrationProcessScenario") ??
+                           HostMigrationProcessArgs.ScenarioHandoff;
+            var clientCount = GetIntArgument("-hostMigrationProcessClientCount", DefaultClientCount);
+            var handoffs = HasArgument("-hostMigrationProcessHandoffs")
+                ? GetIntArgument("-hostMigrationProcessHandoffs", DefaultHandoffs)
+                : scenario == HostMigrationProcessArgs.ScenarioLostHost ? 0 : DefaultHandoffs;
+            var timeoutSeconds = GetIntArgument("-hostMigrationProcessTimeout", DefaultTimeoutSeconds);
+
+            try
+            {
+                if (Directory.Exists(resultsRoot))
+                    Directory.Delete(resultsRoot, true);
+
+                Directory.CreateDirectory(resultsRoot);
+
+                CreateHarnessScene();
+                var playerPath = BuildHarnessPlayer(resultsRoot);
+                var port = ReservePortRange(clientCount + 1);
+                var coordinationPath = Path.Combine(resultsRoot, "coordination");
+                Directory.CreateDirectory(coordinationPath);
+                File.WriteAllText(Path.Combine(coordinationPath, "handoff-count.txt"), "0");
+
+                var resultFiles = LaunchAndWait(
+                    playerPath,
+                    resultsRoot,
+                    coordinationPath,
+                    port,
+                    clientCount,
+                    handoffs,
+                    scenario,
+                    timeoutSeconds);
+
+                ValidateResults(resultFiles, coordinationPath, handoffs, clientCount, scenario);
+                ValidateProcessLogs(resultsRoot);
+                UnityEngine.Debug.Log($"Host migration process PlayMode harness passed. Results: {resultsRoot}");
+                EditorApplication.Exit(0);
+            }
+            catch (Exception e)
+            {
+                UnityEngine.Debug.LogError($"Host migration process PlayMode harness failed: {e}");
+                EditorApplication.Exit(1);
+            }
+        }
+
+        private static void CreateHarnessScene()
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ScenePath) ?? ".");
+
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var gameObject = new GameObject("HostMigrationProcessHarness");
+            var networkManager = gameObject.AddComponent<NetworkManager>();
+            var transport = gameObject.AddComponent<UDPTransport>();
+            networkManager.transport = transport;
+            networkManager.startServerFlags = StartFlags.None;
+            networkManager.startClientFlags = StartFlags.None;
+
+            var networkRulesPath = AssetDatabase.GUIDToAssetPath(HostMigrationRulesGuid);
+            var networkRules = LoadRequiredAsset<NetworkRules>(networkRulesPath);
+            var networkPrefabs = LoadRequiredAsset<NetworkPrefabs>(NetworkPrefabsPath);
+            networkManager.SetNetworkRules(networkRules);
+            networkManager.SetPrefabProvider(networkPrefabs);
+
+            var orchestrator = gameObject.AddComponent<HostMigrationOrchestrator>();
+            var bootstrap = gameObject.AddComponent<HostMigrationStandaloneBootstrap>();
+            var adapter = GetOrCreateAdapterAsset();
+
+            orchestrator.networkManager = networkManager;
+            orchestrator.transportAdapter = adapter;
+            orchestrator.migrationDelaySeconds = 0.1f;
+            orchestrator.hostHandoffDisconnectDelaySeconds = 0.25f;
+            bootstrap.Configure(networkManager, transport, orchestrator);
+
+            EditorSceneManager.SaveScene(scene, ScenePath);
+            AssetDatabase.Refresh();
+        }
+
+        private static T LoadRequiredAsset<T>(string path) where T : UnityEngine.Object
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                throw new FileNotFoundException($"Required asset path was empty for {typeof(T).Name}.");
+
+            var asset = AssetDatabase.LoadAssetAtPath<T>(path);
+            if (!asset)
+                throw new FileNotFoundException($"Required asset '{path}' could not be loaded as {typeof(T).Name}.");
+
+            return asset;
+        }
+
+        private static HostMigrationProcessTransportAdapter GetOrCreateAdapterAsset()
+        {
+            var adapter = AssetDatabase.LoadAssetAtPath<HostMigrationProcessTransportAdapter>(AdapterAssetPath);
+            if (adapter)
+                return adapter;
+
+            Directory.CreateDirectory(Path.GetDirectoryName(AdapterAssetPath) ?? ".");
+            adapter = ScriptableObject.CreateInstance<HostMigrationProcessTransportAdapter>();
+            AssetDatabase.CreateAsset(adapter, AdapterAssetPath);
+            AssetDatabase.SaveAssets();
+            return adapter;
+        }
+
+        private static string BuildHarnessPlayer(string resultsRoot)
+        {
+            var buildTarget = GetBuildTarget();
+            var buildPath = GetPlayerPath(resultsRoot, buildTarget);
+            Directory.CreateDirectory(Path.GetDirectoryName(buildPath) ?? ".");
+
+            var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+            {
+                scenes = new[] { ScenePath },
+                locationPathName = buildPath,
+                target = buildTarget,
+                options = BuildOptions.None
+            });
+
+            if (report.summary.result != BuildResult.Succeeded)
+                throw new InvalidOperationException($"Build failed: {report.summary.result}");
+
+            return GetExecutablePath(buildPath, buildTarget);
+        }
+
+        private static BuildTarget GetBuildTarget()
+        {
+            return Application.platform switch
+            {
+                RuntimePlatform.WindowsEditor => BuildTarget.StandaloneWindows64,
+                RuntimePlatform.LinuxEditor => BuildTarget.StandaloneLinux64,
+                RuntimePlatform.OSXEditor => BuildTarget.StandaloneOSX,
+                _ => throw new NotSupportedException($"Unsupported editor platform: {Application.platform}")
+            };
+        }
+
+        private static string GetPlayerPath(string resultsRoot, BuildTarget target)
+        {
+            var buildDir = Path.Combine(resultsRoot, "Player");
+            return target switch
+            {
+                BuildTarget.StandaloneWindows64 => Path.Combine(buildDir, "HostMigrationProcessHarness.exe"),
+                BuildTarget.StandaloneLinux64 => Path.Combine(buildDir, "HostMigrationProcessHarness.x86_64"),
+                BuildTarget.StandaloneOSX => Path.Combine(buildDir, "HostMigrationProcessHarness.app"),
+                _ => throw new NotSupportedException($"Unsupported build target: {target}")
+            };
+        }
+
+        private static string GetExecutablePath(string buildPath, BuildTarget target)
+        {
+            if (target != BuildTarget.StandaloneOSX)
+                return buildPath;
+
+            return Path.Combine(buildPath, "Contents", "MacOS", Path.GetFileNameWithoutExtension(buildPath));
+        }
+
+        private static List<string> LaunchAndWait(string playerPath, string resultsRoot, string coordinationPath,
+            ushort port, int clientCount, int handoffs, string scenario, int timeoutSeconds)
+        {
+            var processes = new List<Process>();
+            var resultFiles = new List<string>();
+            var lostHostScenario = scenario == HostMigrationProcessArgs.ScenarioLostHost;
+            var hostKilled = false;
+
+            try
+            {
+                var hostResult = Path.Combine(resultsRoot, "host.json");
+                if (!lostHostScenario)
+                    resultFiles.Add(hostResult);
+
+                processes.Add(StartProcess(playerPath, resultsRoot, "host", -1, hostResult,
+                    coordinationPath, port, clientCount, handoffs, scenario, timeoutSeconds));
+                System.Threading.Thread.Sleep(500);
+
+                for (int i = 0; i < clientCount; i++)
+                {
+                    var result = Path.Combine(resultsRoot, $"client-{i}.json");
+                    resultFiles.Add(result);
+                    processes.Add(StartProcess(playerPath, resultsRoot, "client", i, result,
+                        coordinationPath, port, clientCount, handoffs, scenario, timeoutSeconds));
+                }
+
+                var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
+                if (lostHostScenario)
+                {
+                    WaitForReadyFiles(coordinationPath, processes, clientCount, deadline);
+                    TryKill(processes[0]);
+                    hostKilled = true;
+                }
+
+                while (DateTime.UtcNow < deadline)
+                {
+                    var allExited = true;
+                    for (int i = 0; i < processes.Count; i++)
+                    {
+                        if (!processes[i].HasExited)
+                        {
+                            allExited = false;
+                            break;
+                        }
+                    }
+
+                    if (allExited)
+                        break;
+
+                    System.Threading.Thread.Sleep(250);
+                }
+
+                var timedOut = false;
+                for (int i = 0; i < processes.Count; i++)
+                {
+                    if (!processes[i].HasExited)
+                    {
+                        timedOut = true;
+                        TryKill(processes[i]);
+                    }
+                }
+
+                if (timedOut)
+                    throw new TimeoutException($"Process harness timed out after {timeoutSeconds}s. Logs: {resultsRoot}");
+
+                for (int i = 0; i < processes.Count; i++)
+                {
+                    if (lostHostScenario && hostKilled && i == 0)
+                        continue;
+
+                    if (processes[i].ExitCode != 0)
+                        throw new InvalidOperationException(
+                            $"Process {i} exited with code {processes[i].ExitCode}. Logs: {resultsRoot}");
+                }
+
+                return resultFiles;
+            }
+            finally
+            {
+                for (int i = 0; i < processes.Count; i++)
+                    processes[i].Dispose();
+            }
+        }
+
+        private static Process StartProcess(string playerPath, string resultsRoot, string role, int clientIndex,
+            string resultPath, string coordinationPath, ushort port, int clientCount, int handoffs,
+            string scenario, int timeoutSeconds)
+        {
+            var name = clientIndex < 0 ? role : $"{role}-{clientIndex}";
+            var logPath = Path.Combine(resultsRoot, $"{name}.log");
+            var processMigrationTimeout = Math.Max(10, timeoutSeconds - 5);
+            var processConnectTimeout = Math.Max(10, Math.Min(60, timeoutSeconds / 2));
+            var args =
+                $"-batchmode -nographics -logFile \"{logPath}\" " +
+                $"-hm-scenario {scenario} " +
+                $"-hm-role {role} -hm-clientIndex {clientIndex} -hm-clientCount {clientCount} " +
+                $"-hm-maxHandoffs {handoffs} -hm-port {port} -hm-host 127.0.0.1 " +
+                $"-hm-connectTimeout {processConnectTimeout} -hm-migrationTimeout {processMigrationTimeout} -hm-settleSeconds 1 " +
+                $"-hm-coordination \"{coordinationPath}\" -hm-results \"{resultPath}\"";
+
+            return Process.Start(new ProcessStartInfo
+            {
+                FileName = playerPath,
+                Arguments = args,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+        }
+
+        private static void WaitForReadyFiles(string coordinationPath, List<Process> processes,
+            int clientCount, DateTime deadline)
+        {
+            while (DateTime.UtcNow < deadline)
+            {
+                for (int i = 0; i < processes.Count; i++)
+                {
+                    if (processes[i].HasExited)
+                        throw new InvalidOperationException(
+                            $"Process {i} exited before the lost-host scenario was ready.");
+                }
+
+                if (ReadyFilesExist(coordinationPath, clientCount))
+                    return;
+
+                System.Threading.Thread.Sleep(100);
+            }
+
+            throw new TimeoutException("Timed out waiting for lost-host process readiness files.");
+        }
+
+        private static bool ReadyFilesExist(string coordinationPath, int clientCount)
+        {
+            if (!File.Exists(Path.Combine(coordinationPath, "ready-host")))
+                return false;
+
+            for (int i = 0; i < clientCount; i++)
+            {
+                if (!File.Exists(Path.Combine(coordinationPath, $"ready-client-{i}")))
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static void ValidateResults(List<string> resultFiles, string coordinationPath,
+            int expectedHandoffs, int clientCount, string scenario)
+        {
+            var results = new List<HostMigrationProcessResult>();
+            for (int i = 0; i < resultFiles.Count; i++)
+            {
+                if (!File.Exists(resultFiles[i]))
+                    throw new FileNotFoundException($"Missing process result file: {resultFiles[i]}");
+
+                var result = JsonUtility.FromJson<HostMigrationProcessResult>(File.ReadAllText(resultFiles[i]));
+                results.Add(result);
+                if (result == null || !result.success)
+                    throw new InvalidOperationException($"Process result failed in {resultFiles[i]}: {result?.message}");
+
+                if ((result.isServer || result.isClient) && string.Equals(result.localPlayer, "<none>", StringComparison.Ordinal))
+                    throw new InvalidOperationException(
+                        $"Process result stayed active without a ready local player in {resultFiles[i]}: {result.message}");
+            }
+
+            var finalCountPath = Path.Combine(coordinationPath, "handoff-count.txt");
+            var finalHandoffs = File.Exists(finalCountPath) &&
+                                int.TryParse(File.ReadAllText(finalCountPath), out var parsed)
+                ? parsed
+                : 0;
+
+            if (scenario == HostMigrationProcessArgs.ScenarioHandoff && finalHandoffs != expectedHandoffs)
+                throw new InvalidOperationException($"Expected {expectedHandoffs} handoffs, observed {finalHandoffs}.");
+
+            var handoffSources = 0;
+            var promotedHosts = 0;
+            var transfers = 0;
+            var finalHosts = 0;
+
+            for (int i = 0; i < results.Count; i++)
+            {
+                if (results[i].handoffsStarted > 0)
+                    handoffSources++;
+                if (results[i].promotions > 0)
+                    promotedHosts++;
+                if (results[i].transfers > 0)
+                    transfers++;
+                if (results[i].isServer && results[i].isClient)
+                    finalHosts++;
+            }
+
+            if (scenario == HostMigrationProcessArgs.ScenarioHandoff)
+            {
+                if (handoffSources != expectedHandoffs)
+                    throw new InvalidOperationException($"Expected {expectedHandoffs} handoff source processes, observed {handoffSources}.");
+
+                if (promotedHosts != expectedHandoffs)
+                    throw new InvalidOperationException($"Expected {expectedHandoffs} promoted host processes, observed {promotedHosts}.");
+
+                if (transfers < 1)
+                    throw new InvalidOperationException("Expected at least one transfer client process.");
+            }
+            else
+            {
+                if (handoffSources != 0)
+                    throw new InvalidOperationException($"Expected no clean handoff source processes, observed {handoffSources}.");
+
+                if (promotedHosts != 1)
+                    throw new InvalidOperationException($"Expected one promoted host process after lost host, observed {promotedHosts}.");
+
+                if (transfers < clientCount - 1)
+                    throw new InvalidOperationException(
+                        $"Expected at least {clientCount - 1} transfer client processes after lost host, observed {transfers}.");
+            }
+
+            if (finalHosts != 1)
+                throw new InvalidOperationException($"Expected one final active host, observed {finalHosts}.");
+        }
+
+        private static void ValidateProcessLogs(string resultsRoot)
+        {
+            var logFiles = Directory.GetFiles(resultsRoot, "*.log", SearchOption.TopDirectoryOnly);
+            for (int i = 0; i < logFiles.Length; i++)
+            {
+                var lines = File.ReadAllLines(logFiles[i]);
+                for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
+                {
+                    var line = lines[lineIndex];
+                    if (!IsDisallowedProcessLogLine(line))
+                        continue;
+
+                    throw new InvalidOperationException(
+                        $"Process log contains a warning/error in {logFiles[i]}:{lineIndex + 1}: {line}");
+                }
+            }
+        }
+
+        private static bool IsDisallowedProcessLogLine(string line)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+                return false;
+
+            return line.IndexOf("Exception", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("Error", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("Warning", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("timeout", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("Unexpected packet", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("Cannot promote", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("Ignoring duplicate", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("Bind exception", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static ushort ReservePortRange(int portCount)
+        {
+            const int attempts = 100;
+            const int minBasePort = 12000;
+            const int maxBasePort = 24000;
+            var random = new System.Random();
+
+            for (int attempt = 0; attempt < attempts; attempt++)
+            {
+                var basePort = random.Next(minBasePort, maxBasePort - portCount);
+
+                var reservations = new List<UdpClient>();
+                try
+                {
+                    for (int offset = 0; offset < portCount; offset++)
+                    {
+                        reservations.Add(new UdpClient(new IPEndPoint(IPAddress.Loopback, basePort + offset)));
+                    }
+
+                    return (ushort)basePort;
+                }
+                catch (SocketException)
+                {
+                }
+                finally
+                {
+                    for (int i = 0; i < reservations.Count; i++)
+                        reservations[i].Close();
+                }
+            }
+
+            throw new InvalidOperationException($"Could not reserve {portCount} adjacent UDP ports.");
+        }
+
+        private static void TryKill(Process process)
+        {
+            try
+            {
+                process.Kill();
+            }
+            catch
+            {
+            }
+        }
+
+        private static string GetArgument(string name)
+        {
+            var args = Environment.GetCommandLineArgs();
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if (args[i] == name)
+                    return args[i + 1];
+            }
+
+            return null;
+        }
+
+        private static int GetIntArgument(string name, int fallback)
+        {
+            return GetArgument(name) is { } text && int.TryParse(text, out var parsed) ? parsed : fallback;
+        }
+
+        private static bool HasArgument(string name)
+        {
+            var args = Environment.GetCommandLineArgs();
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == name)
+                    return true;
+            }
+
+            return false;
+        }
+    }
+}

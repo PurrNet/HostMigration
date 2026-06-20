@@ -1,0 +1,17 @@
+{
+    "name": "PurrNet.HostMigration.Tests.PlayMode",
+    "rootNamespace": "PurrNet.HostMigration.Tests.PlayMode",
+    "references": [
+        "PurrNet.HostMigration.Runtime",
+        "PurrNet.Runtime"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

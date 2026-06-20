@@ -1,6 +1,8 @@
+using System.Collections;
 using NUnit.Framework;
 using PurrNet.Transports;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace PurrNet.HostMigration.Tests
 {
@@ -27,6 +29,68 @@ namespace PurrNet.HostMigration.Tests
             }
             finally
             {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void HardHostDisconnectIgnoresPresumedHostLocalPlayer()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            try
+            {
+                var deadHostLocalPlayer = HostMigrationContextFactory.Player(1);
+                var localPlayer = HostMigrationContextFactory.Player(5);
+                var fallbackPlayer = HostMigrationContextFactory.Player(7);
+
+                adapter.yieldBeforePromotionPreparation = true;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordPlayerJoined(deadHostLocalPlayer);
+                rig.orchestrator.RecordPlayerJoined(fallbackPlayer);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.ServerRequest, false);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+
+                Assert.IsTrue(rig.orchestrator.TryCreatePlan(out var plan));
+                Assert.AreEqual(HostMigrationDecision.PromoteToServer, plan.decision);
+                Assert.AreEqual(localPlayer, plan.promotedPlayer);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void HardHostDisconnectTransfersToLowestSurvivingClient()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            try
+            {
+                var deadHostLocalPlayer = HostMigrationContextFactory.Player(1);
+                var promotedPlayer = HostMigrationContextFactory.Player(2);
+                var localPlayer = HostMigrationContextFactory.Player(5);
+
+                adapter.yieldBeforeTransferPreparation = true;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordPlayerJoined(deadHostLocalPlayer);
+                rig.orchestrator.RecordPlayerJoined(promotedPlayer);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.ServerRequest, false);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+
+                Assert.IsTrue(rig.orchestrator.TryCreatePlan(out var plan));
+                Assert.AreEqual(HostMigrationDecision.TransferToServer, plan.decision);
+                Assert.AreEqual(promotedPlayer, plan.promotedPlayer);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
                 rig.Destroy();
             }
         }
@@ -62,8 +126,8 @@ namespace PurrNet.HostMigration.Tests
             }
             finally
             {
-                UnityEngine.Object.DestroyImmediate(adapter);
-                UnityEngine.Object.DestroyImmediate(provider);
+                Object.DestroyImmediate(adapter);
+                Object.DestroyImmediate(provider);
                 rig.Destroy();
             }
         }
@@ -87,7 +151,7 @@ namespace PurrNet.HostMigration.Tests
             }
             finally
             {
-                UnityEngine.Object.DestroyImmediate(adapter);
+                Object.DestroyImmediate(adapter);
                 rig.Destroy();
             }
         }
@@ -114,8 +178,11 @@ namespace PurrNet.HostMigration.Tests
         public void ServerRequestedDisconnectStartsAutomaticMigration()
         {
             var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
             try
             {
+                adapter.yieldBeforePromotionPreparation = true;
+                rig.orchestrator.transportAdapter = adapter;
                 rig.SeedDisconnectSnapshot();
                 rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.ServerRequest, false);
                 rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
@@ -124,6 +191,444 @@ namespace PurrNet.HostMigration.Tests
             }
             finally
             {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ServerRequestedDisconnectSkipsMigrationDelay()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var plans = 0;
+            string failure = null;
+            try
+            {
+                adapter.transferPreparationFailure = "transfer blocked";
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.planSelected += _ => plans++;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.migrationDelaySeconds = 10f;
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(5));
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(1));
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(2));
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.ServerRequest, false);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+
+                yield return null;
+
+                Assert.AreEqual(1, plans);
+                Assert.AreEqual("transfer blocked", failure);
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator HardHostDisconnectPreservesClientStateForPromotionPreparation()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            string failure = null;
+            try
+            {
+                adapter.yieldBeforePromotionPreparation = true;
+                adapter.promotionPreparationFailure = "promotion blocked";
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(2));
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(1));
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.ServerRequest, false);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+
+                Assert.IsTrue(rig.orchestrator.isPreservingClientStateForHostMigration);
+
+                yield return null;
+
+                Assert.AreEqual("promotion blocked", failure);
+                Assert.IsFalse(rig.orchestrator.isPreservingClientStateForHostMigration);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator HardHostDisconnectPreservesClientStateForTransferPreparation()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            string failure = null;
+            try
+            {
+                adapter.yieldBeforeTransferPreparation = true;
+                adapter.transferPreparationFailure = "transfer blocked";
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(5));
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(1));
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(2));
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.ServerRequest, false);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+
+                Assert.IsTrue(rig.orchestrator.isPreservingClientStateForHostMigration);
+
+                yield return null;
+
+                Assert.AreEqual("transfer blocked", failure);
+                Assert.IsFalse(rig.orchestrator.isPreservingClientStateForHostMigration);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator HandoffRequestPreservesClientStateForTransferPreparation()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            string failure = null;
+            try
+            {
+                adapter.yieldBeforeTransferPreparation = true;
+                adapter.transferPreparationFailure = "transfer blocked";
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(5));
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(1));
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(2));
+                rig.orchestrator.RecordHandoffMessage(
+                    HostMigrationContextFactory.Player(1),
+                    new HostMigrationHandoffRequest(
+                        HostMigrationContextFactory.Player(1),
+                        HostMigrationContextFactory.Player(2)),
+                    false);
+
+                Assert.IsTrue(rig.orchestrator.isPreservingClientStateForHostMigration);
+
+                yield return null;
+
+                Assert.AreEqual("transfer blocked", failure);
+                Assert.IsFalse(rig.orchestrator.isPreservingClientStateForHostMigration);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void AutomaticMigrationCanBeDisabled()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                rig.SeedDisconnectSnapshot();
+                rig.orchestrator.migrateAutomaticallyOnDisconnect = false;
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.ServerRequest, false);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void DisconnectWithoutCachedLocalPlayerDoesNotStartAutomaticMigration()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                rig.orchestrator.migrateAutomaticallyOnDisconnect = true;
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.ServerRequest, false);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void ConnectingClientDoesNotStartAnotherMigration()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                rig.SeedDisconnectSnapshot();
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connecting);
+
+                rig.orchestrator.BeginMigration();
+
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator DuplicateBeginMigrationOnlyRunsOnePlan()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var plans = 0;
+            string failure = null;
+            try
+            {
+                adapter.transferPreparationFailure = "transfer blocked";
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.planSelected += _ => plans++;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(5));
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(2));
+
+                rig.orchestrator.BeginMigration();
+                rig.orchestrator.BeginMigration();
+                yield return null;
+
+                Assert.AreEqual(1, plans);
+                Assert.AreEqual("transfer blocked", failure);
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator AutomaticDisconnectDoesNotStartSecondMigrationWhileOneIsRunning()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var plans = 0;
+            try
+            {
+                adapter.transferPreparationFailure = "transfer blocked";
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.planSelected += _ => plans++;
+                rig.SeedDisconnectSnapshot();
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(2));
+
+                rig.orchestrator.BeginMigration();
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.ServerRequest, false);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+                yield return null;
+
+                Assert.AreEqual(1, plans);
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void TransferReconnectBlocksAutomaticDisconnectMigration()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                rig.SeedDisconnectSnapshot();
+                rig.orchestrator.RecordTransferReconnectStarted();
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+                Assert.IsTrue(rig.orchestrator.isWaitingForTransferReconnect);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void LocalPlayerReceivedBeforeReconnectStateDoesNotClearTransferWait()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var localPlayer = HostMigrationContextFactory.Player(5);
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordTransferReconnectStarted();
+
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                Assert.IsTrue(rig.orchestrator.isWaitingForTransferReconnect);
+
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+
+                Assert.IsFalse(rig.orchestrator.isWaitingForTransferReconnect);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator MigrationFailureRaisedWhenNoCandidateCanBeSelected()
+        {
+            var rig = OrchestratorRig.Create();
+            var strategy = ScriptableObject.CreateInstance<RejectingStrategy>();
+            string failure = null;
+            var plans = 0;
+            try
+            {
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.strategy = strategy;
+                rig.orchestrator.planSelected += _ => plans++;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(5));
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(2));
+
+                rig.orchestrator.BeginMigration();
+                yield return null;
+
+                Assert.AreEqual(0, plans);
+                StringAssert.Contains("could not select", failure);
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                Object.DestroyImmediate(strategy);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator AdapterCanHandleFailureRaisesMigrationFailed()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            string failure = null;
+            try
+            {
+                adapter.canHandle = false;
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(5));
+
+                rig.orchestrator.BeginMigration();
+                yield return null;
+
+                StringAssert.Contains("cannot handle", failure);
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator PromotionTargetFailureRaisesMigrationFailed()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            string failure = null;
+            try
+            {
+                adapter.promotionTargetFailure = "promotion target unavailable";
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(5));
+
+                rig.orchestrator.BeginMigration();
+                yield return null;
+
+                Assert.AreEqual("promotion target unavailable", failure);
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator TransferTargetFailureRaisesMigrationFailed()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            string failure = null;
+            try
+            {
+                adapter.transferTargetFailure = "transfer target unavailable";
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(5));
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(2));
+
+                rig.orchestrator.BeginMigration();
+                yield return null;
+
+                Assert.AreEqual("transfer target unavailable", failure);
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator PromotionPreparationFailureRaisesMigrationFailed()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            string failure = null;
+            try
+            {
+                adapter.promotionPreparationFailure = "promotion preparation failed";
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(5));
+
+                rig.orchestrator.BeginMigration();
+                yield return null;
+
+                Assert.AreEqual("promotion preparation failed", failure);
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
                 rig.Destroy();
             }
         }
@@ -147,6 +652,190 @@ namespace PurrNet.HostMigration.Tests
             }
             finally
             {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void ServerSideHandoffMessageIsIgnored()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var localPlayer = HostMigrationContextFactory.Player(5);
+                var expectedPromotedPlayer = HostMigrationContextFactory.Player(2);
+                var ignoredPromotedPlayer = HostMigrationContextFactory.Player(7);
+
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordPlayerJoined(expectedPromotedPlayer);
+                rig.orchestrator.RecordPlayerJoined(ignoredPromotedPlayer);
+                rig.orchestrator.RecordHandoffMessage(
+                    HostMigrationContextFactory.Player(1),
+                    new HostMigrationHandoffRequest(
+                        HostMigrationContextFactory.Player(1),
+                        ignoredPromotedPlayer),
+                    true);
+
+                Assert.IsTrue(rig.orchestrator.TryCreatePlan(out var plan));
+                Assert.AreEqual(expectedPromotedPlayer, plan.promotedPlayer);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void HandoffMessageForLocalLeavingHostIsIgnored()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var localLeavingHostPlayer = HostMigrationContextFactory.Player(1);
+                var fallbackPromotedPlayer = HostMigrationContextFactory.Player(2);
+                var missingForcedPlayer = HostMigrationContextFactory.Player(7);
+
+                rig.orchestrator.RecordLocalPlayer(localLeavingHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(fallbackPromotedPlayer);
+                rig.orchestrator.RecordHandoffMessage(
+                    HostMigrationContextFactory.Player(2),
+                    new HostMigrationHandoffRequest(localLeavingHostPlayer, missingForcedPlayer),
+                    false);
+
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void TryCreateHostHandoffPlanExcludesPreviouslyDepartedHostPlayer()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var departedHostPlayer = HostMigrationContextFactory.Player(1);
+                var localHostPlayer = HostMigrationContextFactory.Player(2);
+                var promotedPlayer = HostMigrationContextFactory.Player(3);
+
+                rig.orchestrator.RecordLocalPlayer(localHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(departedHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(localHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(promotedPlayer);
+                rig.orchestrator.RecordHandoffRequest(
+                    new HostMigrationHandoffRequest(departedHostPlayer, localHostPlayer));
+
+                Assert.IsTrue(rig.orchestrator.TryCreateHostHandoffPlan(out var plan));
+                Assert.AreEqual(HostMigrationDecision.TransferToServer, plan.decision);
+                Assert.AreEqual(promotedPlayer, plan.promotedPlayer);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void DepartedPlayerCanRejoinAndBecomeEligibleAgain()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var rejoinedPlayer = HostMigrationContextFactory.Player(1);
+                var localPlayer = HostMigrationContextFactory.Player(5);
+                var fallbackPlayer = HostMigrationContextFactory.Player(7);
+
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordPlayerJoined(rejoinedPlayer);
+                rig.orchestrator.RecordPlayerJoined(fallbackPlayer);
+                rig.orchestrator.RecordPlayerLeft(rejoinedPlayer);
+                rig.orchestrator.RecordPlayerJoined(rejoinedPlayer, isReconnect: true);
+
+                Assert.IsTrue(rig.orchestrator.TryCreatePlan(out var plan));
+                Assert.AreEqual(HostMigrationDecision.TransferToServer, plan.decision);
+                Assert.AreEqual(rejoinedPlayer, plan.promotedPlayer);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void TryCreateHostHandoffPlanFailsWhenOnlyDepartedCandidatesRemain()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var departedHostPlayer = HostMigrationContextFactory.Player(1);
+                var localHostPlayer = HostMigrationContextFactory.Player(2);
+
+                rig.orchestrator.RecordLocalPlayer(localHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(departedHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(localHostPlayer);
+                rig.orchestrator.RecordHandoffRequest(
+                    new HostMigrationHandoffRequest(departedHostPlayer, localHostPlayer));
+
+                Assert.IsFalse(rig.orchestrator.TryCreateHostHandoffPlan(out _));
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void HandoffRequestFailsWhenForcedPromotedPlayerIsNotInSnapshot()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var departedPlayer = HostMigrationContextFactory.Player(1);
+                var leavingHostPlayer = HostMigrationContextFactory.Player(2);
+                var localPlayer = HostMigrationContextFactory.Player(5);
+                var fallbackPlayer = HostMigrationContextFactory.Player(7);
+
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordPlayerJoined(departedPlayer);
+                rig.orchestrator.RecordPlayerJoined(leavingHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(fallbackPlayer);
+                rig.orchestrator.RecordPlayerLeft(departedPlayer);
+                rig.orchestrator.RecordHandoffRequest(
+                    new HostMigrationHandoffRequest(leavingHostPlayer, departedPlayer));
+
+                Assert.IsFalse(rig.orchestrator.TryCreatePlan(out _));
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void StrategySelectionMustBeInEligibleSnapshot()
+        {
+            var rig = OrchestratorRig.Create();
+            var strategy = ScriptableObject.CreateInstance<FixedStrategy>();
+            try
+            {
+                var departedPlayer = HostMigrationContextFactory.Player(1);
+                var localPlayer = HostMigrationContextFactory.Player(5);
+                var fallbackPlayer = HostMigrationContextFactory.Player(7);
+
+                strategy.promotedPlayer = departedPlayer;
+                rig.orchestrator.strategy = strategy;
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordPlayerJoined(departedPlayer);
+                rig.orchestrator.RecordPlayerJoined(fallbackPlayer);
+                rig.orchestrator.RecordPlayerLeft(departedPlayer);
+
+                Assert.IsFalse(rig.orchestrator.TryCreatePlan(out _));
+            }
+            finally
+            {
+                Object.DestroyImmediate(strategy);
                 rig.Destroy();
             }
         }
@@ -179,6 +868,33 @@ namespace PurrNet.HostMigration.Tests
             }
         }
 
+        [UnityTest]
+        public IEnumerator TransferPreparationFailureRaisesMigrationFailed()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<FailingTransferAdapter>();
+            string failure = null;
+            try
+            {
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(5));
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(2));
+
+                rig.orchestrator.BeginMigration();
+                yield return null;
+
+                Assert.AreEqual(FailingTransferAdapter.Failure, failure);
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
         [Test]
         public void ResetAssignsNetworkManagerOnSameGameObject()
         {
@@ -195,7 +911,7 @@ namespace PurrNet.HostMigration.Tests
             }
             finally
             {
-                UnityEngine.Object.DestroyImmediate(gameObject);
+                Object.DestroyImmediate(gameObject);
             }
         }
 
@@ -217,8 +933,110 @@ namespace PurrNet.HostMigration.Tests
             }
             finally
             {
-                UnityEngine.Object.DestroyImmediate(child);
-                UnityEngine.Object.DestroyImmediate(parent);
+                Object.DestroyImmediate(child);
+                Object.DestroyImmediate(parent);
+            }
+        }
+
+        private sealed class FailingTransferAdapter : HostMigrationTransportAdapter
+        {
+            public const string Failure = "transfer preparation failed";
+
+            public override bool CanHandle(HostMigrationContext context)
+            {
+                return true;
+            }
+
+            public override bool TryCreatePromotionTarget(HostMigrationContext context,
+                PlayerID promotedPlayer, out HostMigrationTarget target, out string failure)
+            {
+                target = new HostMigrationTarget("failing", "127.0.0.1", 7777);
+                failure = null;
+                return true;
+            }
+
+            public override bool TryCreateTransferTarget(HostMigrationContext context,
+                PlayerID promotedPlayer, out HostMigrationTarget target, out string failure)
+            {
+                target = new HostMigrationTarget("failing", "127.0.0.1", 7777);
+                failure = null;
+                return true;
+            }
+
+            public override IEnumerator PrepareTransfer(HostMigrationPlan plan,
+                HostMigrationContext context, HostMigrationPreparationResult result)
+            {
+                result.Fail(Failure);
+                yield break;
+            }
+        }
+
+        private sealed class ConfigurableAdapter : HostMigrationTransportAdapter
+        {
+            public bool canHandle = true;
+            public string promotionTargetFailure;
+            public string transferTargetFailure;
+            public string promotionPreparationFailure;
+            public string transferPreparationFailure;
+            public bool yieldBeforePromotionPreparation;
+            public bool yieldBeforeTransferPreparation;
+
+            public override bool CanHandle(HostMigrationContext context)
+            {
+                return canHandle;
+            }
+
+            public override bool TryCreatePromotionTarget(HostMigrationContext context,
+                PlayerID promotedPlayer, out HostMigrationTarget target, out string failure)
+            {
+                return TryCreateTarget(promotionTargetFailure, out target, out failure);
+            }
+
+            public override bool TryCreateTransferTarget(HostMigrationContext context,
+                PlayerID promotedPlayer, out HostMigrationTarget target, out string failure)
+            {
+                return TryCreateTarget(transferTargetFailure, out target, out failure);
+            }
+
+            public override IEnumerator PreparePromotion(HostMigrationPlan plan,
+                HostMigrationContext context, HostMigrationPreparationResult result)
+            {
+                if (yieldBeforePromotionPreparation)
+                    yield return null;
+
+                CompletePreparation(promotionPreparationFailure, result);
+            }
+
+            public override IEnumerator PrepareTransfer(HostMigrationPlan plan,
+                HostMigrationContext context, HostMigrationPreparationResult result)
+            {
+                if (yieldBeforeTransferPreparation)
+                    yield return null;
+
+                CompletePreparation(transferPreparationFailure, result);
+            }
+
+            private static bool TryCreateTarget(string targetFailure,
+                out HostMigrationTarget target, out string failure)
+            {
+                if (!string.IsNullOrWhiteSpace(targetFailure))
+                {
+                    target = default;
+                    failure = targetFailure;
+                    return false;
+                }
+
+                target = new HostMigrationTarget("configurable", "127.0.0.1", 7777);
+                failure = null;
+                return true;
+            }
+
+            private static void CompletePreparation(string preparationFailure,
+                HostMigrationPreparationResult result)
+            {
+                if (string.IsNullOrWhiteSpace(preparationFailure))
+                    result.Succeed();
+                else result.Fail(preparationFailure);
             }
         }
 
@@ -237,6 +1055,26 @@ namespace PurrNet.HostMigration.Tests
                 this.promotedPlayer = promotedPlayer;
                 endpoint = this.endpoint;
                 return endpoint.isValid;
+            }
+        }
+
+        private sealed class RejectingStrategy : HostMigrationStrategy
+        {
+            public override bool TrySelectPromotedPlayer(HostMigrationContext context, out PlayerID promotedPlayer)
+            {
+                promotedPlayer = default;
+                return false;
+            }
+        }
+
+        private sealed class FixedStrategy : HostMigrationStrategy
+        {
+            public PlayerID promotedPlayer;
+
+            public override bool TrySelectPromotedPlayer(HostMigrationContext context, out PlayerID promotedPlayer)
+            {
+                promotedPlayer = this.promotedPlayer;
+                return !promotedPlayer.isServer;
             }
         }
 
@@ -260,15 +1098,20 @@ namespace PurrNet.HostMigration.Tests
                 var gameObject = new GameObject("HostMigrationOrchestratorTests");
                 var networkManager = gameObject.AddComponent<NetworkManager>();
                 var orchestrator = gameObject.AddComponent<HostMigrationOrchestrator>();
-                var rig = new OrchestratorRig(gameObject, networkManager, orchestrator);
-                rig.orchestrator.networkManager = networkManager;
-                rig.orchestrator.migrationDelaySeconds = 10f;
+                var rig = new OrchestratorRig(gameObject, networkManager, orchestrator)
+                {
+                    orchestrator =
+                    {
+                        networkManager = networkManager,
+                        migrationDelaySeconds = 10f
+                    }
+                };
                 return rig;
             }
 
             public void Destroy()
             {
-                UnityEngine.Object.DestroyImmediate(_gameObject);
+                Object.DestroyImmediate(_gameObject);
             }
 
             public void SeedDisconnectSnapshot()

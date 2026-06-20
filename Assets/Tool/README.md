@@ -78,6 +78,40 @@ Use at least two clients when you want to visibly confirm both sides: one client
 
 `Simulate Lost Host (Client)` is a local debug shortcut. Press it only on a client-only process. A host is already server plus client, so pressing a lost-host simulation on the host would try to promote an instance that is already a server. For a full multi-client test without killing the host process, prefer `Begin Host Handoff (Host)` on the host.
 
+## Automated tests
+
+EditMode tests live outside the shipped package under `Assets/Tests/EditMode`.
+
+Run the fast compile check with:
+
+```powershell
+dotnet build PurrNet.HostMigration.Tests.EditMode.csproj --no-restore
+```
+
+Run the Unity EditMode command with:
+
+```powershell
+& 'C:\Program Files\Unity\Hub\Editor\6000.3.8f1\Editor\Unity.exe' -batchmode -nographics -projectPath 'C:\wkspaces\unity\HostMigration' -executeMethod PurrNet.HostMigration.Tests.HostMigrationEditModeTestCommand.Run -testResults 'C:\wkspaces\unity\HostMigration\Temp\hostmigration-editmode-results.xml' -logFile 'C:\wkspaces\unity\HostMigration\Temp\hostmigration-editmode.log'
+```
+
+The standalone process harness lives under `Assets/Tests/PlayMode`. It builds a small player, launches a host and three clients as real OS processes, performs two host handoffs, and validates that the final promoted host is running while the transfer clients finish.
+
+Run it with:
+
+```powershell
+& 'C:\Program Files\Unity\Hub\Editor\6000.3.8f1\Editor\Unity.exe' -batchmode -nographics -projectPath 'C:\wkspaces\unity\HostMigration' -executeMethod PurrNet.HostMigration.Tests.PlayMode.Editor.HostMigrationPlayModeProcessTestCommand.Run -hostMigrationProcessResults 'C:\wkspaces\unity\HostMigration\Build\hostmigration-playmode-process' -hostMigrationProcessTimeout 180 -logFile 'C:\wkspaces\unity\HostMigration\Temp\hostmigration-playmode-process.log'
+```
+
+The default process harness uses three clients and two handoffs. The final active host stays alive until the other process result files are written, so transfer clients can finish settling before the host process exits.
+
+The process harness can also simulate an unclean host loss by killing the original host process after every peer has a local player ID and a full player snapshot:
+
+```powershell
+& 'C:\Program Files\Unity\Hub\Editor\6000.3.8f1\Editor\Unity.exe' -batchmode -nographics -projectPath 'C:\wkspaces\unity\HostMigration' -executeMethod PurrNet.HostMigration.Tests.PlayMode.Editor.HostMigrationPlayModeProcessTestCommand.Run -hostMigrationProcessResults 'C:\wkspaces\unity\HostMigration\Build\hostmigration-playmode-lost-host' -hostMigrationProcessScenario lost-host -hostMigrationProcessClientCount 3 -hostMigrationProcessTimeout 180 -logFile 'C:\wkspaces\unity\HostMigration\Temp\hostmigration-playmode-lost-host.log'
+```
+
+This lost-host mode verifies that clients migrate from their cached snapshot without receiving a handoff request.
+
 ## Direct endpoint setup
 
 Use `DirectEndpointHostMigrationTransportAdapter` for transports where a new host can be reached by a known address and port.

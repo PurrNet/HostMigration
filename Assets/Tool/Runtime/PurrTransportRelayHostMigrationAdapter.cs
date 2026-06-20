@@ -14,6 +14,18 @@ namespace PurrNet.HostMigration
         [SerializeField, Min(1)] private int _requestRetryCount = 10;
         [SerializeField, Min(0f)] private float _requestRetryDelaySeconds = 0.5f;
 
+        internal int requestRetryCount
+        {
+            get => _requestRetryCount;
+            set => _requestRetryCount = Mathf.Max(1, value);
+        }
+
+        internal float requestRetryDelaySeconds
+        {
+            get => _requestRetryDelaySeconds;
+            set => _requestRetryDelaySeconds = Mathf.Max(0f, value);
+        }
+
         public override bool CanHandle(HostMigrationContext context)
         {
             return TryGetPurrTransport(context, out _);
@@ -46,7 +58,7 @@ namespace PurrNet.HostMigration
                 yield break;
             }
 
-            RelayMigrationJoinInfo current = default;
+            RelayMigrationJoinInfo current = null;
             yield return RequestCurrent(masterServer, roomName, response => current = response,
                 reason => failure = reason);
 
@@ -56,7 +68,13 @@ namespace PurrNet.HostMigration
                 yield break;
             }
 
-            RelayMigrationJoinInfo claim = default;
+            if (current == null || string.IsNullOrWhiteSpace(current.secret))
+            {
+                result.Fail("PurrTransport relay migration current host did not return a migration secret.");
+                yield break;
+            }
+
+            RelayMigrationJoinInfo claim = null;
             yield return ClaimMigration(masterServer, roomName, current, plan.promotedPlayer,
                 response => claim = response, reason => failure = reason);
 
@@ -91,15 +109,17 @@ namespace PurrNet.HostMigration
             }
 
             var promotedPlayerId = PlayerIdToHeader(plan.promotedPlayer);
+            var lastFailure = string.Empty;
 
             for (int attempt = 0; attempt < _requestRetryCount; attempt++)
             {
-                RelayMigrationJoinInfo current = default;
+                RelayMigrationJoinInfo current = null;
                 failure = null;
                 yield return RequestCurrent(masterServer, roomName, response => current = response,
                     reason => failure = reason);
 
                 if (string.IsNullOrWhiteSpace(failure) &&
+                    current != null &&
                     current.generation > 0 &&
                     string.Equals(current.promotedPlayerId, promotedPlayerId, StringComparison.Ordinal))
                 {
@@ -108,11 +128,16 @@ namespace PurrNet.HostMigration
                     yield break;
                 }
 
+                if (!string.IsNullOrWhiteSpace(failure))
+                    lastFailure = failure;
+
                 if (attempt + 1 < _requestRetryCount && _requestRetryDelaySeconds > 0f)
                     yield return new WaitForSecondsRealtime(_requestRetryDelaySeconds);
             }
 
-            result.Fail($"PurrTransport relay migration did not observe a claim for player {plan.promotedPlayer}.");
+            result.Fail(string.IsNullOrWhiteSpace(lastFailure)
+                ? $"PurrTransport relay migration did not observe a claim for player {plan.promotedPlayer}."
+                : lastFailure);
         }
 
         private bool TryCreateTarget(HostMigrationContext context, PlayerID promotedPlayer,
@@ -227,6 +252,12 @@ namespace PurrNet.HostMigration
             RelayMigrationJoinInfo current, PlayerID promotedPlayer,
             Action<RelayMigrationJoinInfo> onSuccess, Action<string> onFailure)
         {
+            if (current == null || string.IsNullOrWhiteSpace(current.secret))
+            {
+                onFailure?.Invoke("PurrTransport relay migration current host did not return a migration secret.");
+                yield break;
+            }
+
             var url = BuildRelayUrl(masterServer, "migration/claim");
             var promotedPlayerId = PlayerIdToHeader(promotedPlayer);
 
@@ -259,7 +290,9 @@ namespace PurrNet.HostMigration
 
             try
             {
-                onSuccess?.Invoke(JsonUtility.FromJson<RelayMigrationJoinInfo>(text));
+                if (TryParseRelayMigrationJoinInfo(text, out var response, out var failure))
+                    onSuccess?.Invoke(response);
+                else onFailure?.Invoke(failure);
             }
             catch (Exception e)
             {
@@ -269,6 +302,26 @@ namespace PurrNet.HostMigration
             {
                 request.Dispose();
             }
+        }
+
+        internal static bool TryParseRelayMigrationJoinInfo(string text,
+            out RelayMigrationJoinInfo response, out string failure)
+        {
+            response = null;
+            failure = null;
+
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                failure = "PurrTransport relay migration response was empty.";
+                return false;
+            }
+
+            response = JsonUtility.FromJson<RelayMigrationJoinInfo>(text);
+            if (response != null)
+                return true;
+
+            failure = "PurrTransport relay migration response could not be parsed.";
+            return false;
         }
 
         internal static string BuildRelayUrl(string masterServer, string path)
@@ -288,7 +341,7 @@ namespace PurrNet.HostMigration
         }
 
         [Serializable]
-        private struct RelayMigrationJoinInfo
+        internal sealed class RelayMigrationJoinInfo
         {
             public bool ssl;
             public string secret;

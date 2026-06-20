@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using PurrNet.Transports;
 
 [assembly: InternalsVisibleTo("PurrNet.HostMigration.Tests.EditMode")]
+[assembly: InternalsVisibleTo("PurrNet.HostMigration.Tests.PlayMode.Editor")]
 
 namespace PurrNet.HostMigration
 {

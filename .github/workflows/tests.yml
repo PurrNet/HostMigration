@@ -44,3 +44,60 @@ jobs:
           name: editmode-test-results
           path: test-results
           if-no-files-found: ignore
+
+  process-harness:
+    name: Standalone Process Harness
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Cache Unity Library
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-process-${{ runner.os }}-${{ hashFiles('Packages/manifest.json', 'Packages/packages-lock.json', 'ProjectSettings/ProjectVersion.txt') }}
+          restore-keys: |
+            Library-process-${{ runner.os }}-
+
+      - name: Run standalone process harness
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: .
+          unityVersion: 6000.3.8f1
+          targetPlatform: StandaloneLinux64
+          buildMethod: PurrNet.HostMigration.Tests.PlayMode.Editor.HostMigrationPlayModeProcessTestCommand.Run
+          customParameters: -hostMigrationProcessResults Build/hostmigration-playmode-process -hostMigrationProcessClientCount 3 -hostMigrationProcessHandoffs 2 -hostMigrationProcessTimeout 180
+          allowDirtyBuild: true
+
+      - name: Run lost-host process harness
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: .
+          unityVersion: 6000.3.8f1
+          targetPlatform: StandaloneLinux64
+          buildMethod: PurrNet.HostMigration.Tests.PlayMode.Editor.HostMigrationPlayModeProcessTestCommand.Run
+          customParameters: -hostMigrationProcessResults Build/hostmigration-playmode-lost-host -hostMigrationProcessScenario lost-host -hostMigrationProcessClientCount 3 -hostMigrationProcessTimeout 180
+          allowDirtyBuild: true
+
+      - name: Upload process harness results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: process-harness-results
+          path: |
+            Build/hostmigration-playmode-process
+            Build/hostmigration-playmode-lost-host
+            Temp/hostmigration-playmode-process.log
+            Temp/hostmigration-playmode-lost-host.log
+          if-no-files-found: ignore
