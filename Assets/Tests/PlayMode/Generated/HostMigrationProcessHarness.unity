@@ -119,7 +119,7 @@ NavMeshSettings:
     debug:
       m_Flags: 0
   m_NavMeshData: {fileID: 0}
---- !u!1 &279020902
+--- !u!1 &2011806360
 GameObject:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -127,12 +127,12 @@ GameObject:
   m_PrefabAsset: {fileID: 0}
   serializedVersion: 6
   m_Component:
-  - component: {fileID: 279020908}
-  - component: {fileID: 279020907}
-  - component: {fileID: 279020906}
-  - component: {fileID: 279020905}
-  - component: {fileID: 279020904}
-  - component: {fileID: 279020903}
+  - component: {fileID: 2011806366}
+  - component: {fileID: 2011806365}
+  - component: {fileID: 2011806364}
+  - component: {fileID: 2011806363}
+  - component: {fileID: 2011806362}
+  - component: {fileID: 2011806361}
   m_Layer: 0
   m_Name: HostMigrationProcessHarness
   m_TagString: Untagged
@@ -140,47 +140,47 @@ GameObject:
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
   m_IsActive: 1
---- !u!114 &279020903
+--- !u!114 &2011806361
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 279020902}
+  m_GameObject: {fileID: 2011806360}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 012368ad69c1a4f41861832fd5acc851, type: 3}
   m_Name: 
   m_EditorClassIdentifier: PurrNet.HostMigration.Tests.PlayMode::PurrNet.HostMigration.Tests.PlayMode.HostMigrationStandaloneBootstrap
-  _networkManager: {fileID: 279020907}
-  _transport: {fileID: 279020905}
-  _orchestrator: {fileID: 279020904}
---- !u!114 &279020904
+  _networkManager: {fileID: 2011806365}
+  _transport: {fileID: 2011806363}
+  _orchestrator: {fileID: 2011806362}
+--- !u!114 &2011806362
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 279020902}
+  m_GameObject: {fileID: 2011806360}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 9ceca44097d34ff68630aad15afa5a17, type: 3}
   m_Name: 
   m_EditorClassIdentifier: PurrNet.HostMigration.Runtime::PurrNet.HostMigration.HostMigrationOrchestrator
-  _networkManager: {fileID: 279020907}
+  _networkManager: {fileID: 2011806365}
   _strategy: {fileID: 0}
   _transportAdapter: {fileID: 11400000, guid: dafe66bbafc02064b80571559739ed93, type: 2}
   _migrateAutomaticallyOnDisconnect: 1
   _ignoreClientRequestedDisconnects: 1
   _migrationDelaySeconds: 0.1
-  _hostHandoffDisconnectDelaySeconds: 0.25
---- !u!114 &279020905
+  _hostHandoffTimeoutSeconds: 2
+--- !u!114 &2011806363
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 279020902}
+  m_GameObject: {fileID: 2011806360}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: fc64ff707d914a64e95f2ac0bf554c09, type: 3}
@@ -200,13 +200,13 @@ MonoBehaviour:
     maxLatency: 100
     simulatePacketLoss: 0
     packetLossChance: 10
---- !u!114 &279020906
+--- !u!114 &2011806364
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 279020902}
+  m_GameObject: {fileID: 2011806360}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: fc64ff707d914a64e95f2ac0bf554c09, type: 3}
@@ -226,13 +226,13 @@ MonoBehaviour:
     maxLatency: 100
     simulatePacketLoss: 0
     packetLossChance: 10
---- !u!114 &279020907
+--- !u!114 &2011806365
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 279020902}
+  m_GameObject: {fileID: 2011806360}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: baacc2bfe126d544691d4f39fa3785f9, type: 3}
@@ -243,7 +243,7 @@ MonoBehaviour:
   _startClientFlags: 0
   _cookieScope: 1
   _dontDestroyOnLoad: 0
-  _transport: {fileID: 279020905}
+  _transport: {fileID: 2011806363}
   _networkPrefabs: {fileID: 0}
   _networkAssets: {fileID: 0}
   _networkRules: {fileID: 11400000, guid: b3cc9b883bf37db4c95ae5b62c48ffc7, type: 2}
@@ -252,13 +252,13 @@ MonoBehaviour:
   _tickRate: 20
   _mtuExceededBehaviour: 1
   _patchLingeringProcessBug: 0
---- !u!4 &279020908
+--- !u!4 &2011806366
 Transform:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 279020902}
+  m_GameObject: {fileID: 2011806360}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
@@ -271,4 +271,4 @@ Transform:
 SceneRoots:
   m_ObjectHideFlags: 0
   m_Roots:
-  - {fileID: 279020908}
+  - {fileID: 2011806366}

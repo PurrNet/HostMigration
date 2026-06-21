@@ -332,6 +332,56 @@ namespace PurrNet.HostMigration.Tests
             }
         }
 
+        [UnityTest]
+        public IEnumerator HandoffRequestWaitsForTransferReconnectBeforeStartingMigration()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var plans = 0;
+            string failure = null;
+            try
+            {
+                var leavingHostPlayer = HostMigrationContextFactory.Player(2);
+                var localPlayer = HostMigrationContextFactory.Player(3);
+                var remainingPlayer = HostMigrationContextFactory.Player(4);
+
+                adapter.promotionPreparationFailure = "promotion blocked";
+                rig.orchestrator.migrationDelaySeconds = 10f;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.planSelected += _ => plans++;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.transferReconnectStableSeconds = 60f;
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordPlayerJoined(leavingHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(localPlayer);
+                rig.orchestrator.RecordPlayerJoined(remainingPlayer);
+                rig.orchestrator.RecordTransferReconnectStarted(leavingHostPlayer);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+
+                rig.orchestrator.RecordHandoffMessage(leavingHostPlayer,
+                    new HostMigrationHandoffRequest(42, leavingHostPlayer, localPlayer), false);
+
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+                Assert.IsTrue(rig.orchestrator.hasPendingHandoffAcknowledgement);
+                Assert.AreEqual(0, plans);
+
+                rig.orchestrator.transferReconnectStableSeconds = 0f;
+                rig.orchestrator.RecordTransferReconnectTick();
+                yield return null;
+
+                Assert.AreEqual(1, plans);
+                Assert.AreEqual("promotion blocked", failure);
+                Assert.IsFalse(rig.orchestrator.hasPendingHandoffAcknowledgement);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
         [Test]
         public void AutomaticMigrationCanBeDisabled()
         {
@@ -470,13 +520,14 @@ namespace PurrNet.HostMigration.Tests
             }
         }
 
-        [Test]
-        public void LocalPlayerReceivedBeforeReconnectStateDoesNotClearTransferWait()
+        [UnityTest]
+        public IEnumerator LocalPlayerReceivedBeforeReconnectStateDoesNotClearTransferWait()
         {
             var rig = OrchestratorRig.Create();
             try
             {
                 var localPlayer = HostMigrationContextFactory.Player(5);
+                rig.orchestrator.transferReconnectStableSeconds = 0f;
                 rig.orchestrator.RecordLocalPlayer(localPlayer);
                 rig.orchestrator.RecordTransferReconnectStarted();
 
@@ -485,11 +536,55 @@ namespace PurrNet.HostMigration.Tests
 
                 rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
                 rig.orchestrator.RecordLocalPlayer(localPlayer);
+                Assert.IsTrue(rig.orchestrator.isWaitingForTransferReconnect);
+
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordTransferReconnectTick();
+                yield return null;
 
                 Assert.IsFalse(rig.orchestrator.isWaitingForTransferReconnect);
             }
             finally
             {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void TransferReconnectSuppressesTransientDisconnectWhileSettling()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            try
+            {
+                var promotedPlayer = HostMigrationContextFactory.Player(2);
+                var localPlayer = HostMigrationContextFactory.Player(5);
+                var fallbackPlayer = HostMigrationContextFactory.Player(7);
+                adapter.yieldBeforePromotionPreparation = true;
+                rig.orchestrator.transferReconnectStableSeconds = 1f;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordPlayerJoined(promotedPlayer);
+                rig.orchestrator.RecordPlayerJoined(fallbackPlayer);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordTransferReconnectStarted(promotedPlayer);
+
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordPlayerJoined(promotedPlayer, true);
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                Assert.IsTrue(rig.orchestrator.isWaitingForTransferReconnect);
+
+                rig.orchestrator.RecordPlayerLeft(promotedPlayer);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+                Assert.IsTrue(rig.orchestrator.isWaitingForTransferReconnect);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
                 rig.Destroy();
             }
         }
@@ -787,25 +882,23 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [Test]
-        public void HandoffRequestFailsWhenForcedPromotedPlayerIsNotInSnapshot()
+        public void HandoffRequestCanForcePromotedPlayerMissingFromLocalSnapshot()
         {
             var rig = OrchestratorRig.Create();
             try
             {
-                var departedPlayer = HostMigrationContextFactory.Player(1);
-                var leavingHostPlayer = HostMigrationContextFactory.Player(2);
+                var leavingHostPlayer = HostMigrationContextFactory.Player(1);
+                var requestedPromotedPlayer = HostMigrationContextFactory.Player(3);
                 var localPlayer = HostMigrationContextFactory.Player(5);
-                var fallbackPlayer = HostMigrationContextFactory.Player(7);
 
                 rig.orchestrator.RecordLocalPlayer(localPlayer);
-                rig.orchestrator.RecordPlayerJoined(departedPlayer);
-                rig.orchestrator.RecordPlayerJoined(leavingHostPlayer);
-                rig.orchestrator.RecordPlayerJoined(fallbackPlayer);
-                rig.orchestrator.RecordPlayerLeft(departedPlayer);
+                rig.orchestrator.RecordPlayerJoined(localPlayer);
                 rig.orchestrator.RecordHandoffRequest(
-                    new HostMigrationHandoffRequest(leavingHostPlayer, departedPlayer));
+                    new HostMigrationHandoffRequest(42, leavingHostPlayer, requestedPromotedPlayer));
 
-                Assert.IsFalse(rig.orchestrator.TryCreatePlan(out _));
+                Assert.IsTrue(rig.orchestrator.TryCreatePlan(out var plan));
+                Assert.AreEqual(HostMigrationDecision.TransferToServer, plan.decision);
+                Assert.AreEqual(requestedPromotedPlayer, plan.promotedPlayer);
             }
             finally
             {
@@ -861,6 +954,137 @@ namespace PurrNet.HostMigration.Tests
                 Assert.IsTrue(rig.orchestrator.TryCreatePlan(out var plan));
                 Assert.IsTrue(plan.shouldTransfer);
                 Assert.AreEqual(requestedPromotedPlayer, plan.promotedPlayer);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void HostHandoffAcknowledgementsTrackEligibleClients()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var leavingHostPlayer = HostMigrationContextFactory.Player(1);
+                var promotedPlayer = HostMigrationContextFactory.Player(2);
+                var transferPlayer = HostMigrationContextFactory.Player(5);
+                var request = new HostMigrationHandoffRequest(42, leavingHostPlayer, promotedPlayer);
+
+                rig.orchestrator.RecordLocalPlayer(leavingHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(leavingHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(promotedPlayer);
+                rig.orchestrator.RecordPlayerJoined(transferPlayer);
+
+                rig.orchestrator.StartHostHandoffAcknowledgements(request);
+
+                Assert.AreEqual(2, rig.orchestrator.pendingHostHandoffAcknowledgementCount);
+
+                rig.orchestrator.RecordHandoffAcknowledgement(promotedPlayer,
+                    new HostMigrationHandoffAcknowledgement(42, leavingHostPlayer, promotedPlayer),
+                    true);
+
+                Assert.AreEqual(1, rig.orchestrator.pendingHostHandoffAcknowledgementCount);
+
+                rig.orchestrator.RecordHandoffAcknowledgement(transferPlayer,
+                    new HostMigrationHandoffAcknowledgement(42, leavingHostPlayer, promotedPlayer),
+                    true);
+
+                Assert.AreEqual(0, rig.orchestrator.pendingHostHandoffAcknowledgementCount);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void HostHandoffAcknowledgementsIgnoreStaleOrClientSideMessages()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var leavingHostPlayer = HostMigrationContextFactory.Player(1);
+                var promotedPlayer = HostMigrationContextFactory.Player(2);
+                var request = new HostMigrationHandoffRequest(42, leavingHostPlayer, promotedPlayer);
+
+                rig.orchestrator.RecordLocalPlayer(leavingHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(leavingHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(promotedPlayer);
+                rig.orchestrator.StartHostHandoffAcknowledgements(request);
+
+                rig.orchestrator.RecordHandoffAcknowledgement(promotedPlayer,
+                    new HostMigrationHandoffAcknowledgement(42, leavingHostPlayer, promotedPlayer),
+                    false);
+                rig.orchestrator.RecordHandoffAcknowledgement(promotedPlayer,
+                    new HostMigrationHandoffAcknowledgement(43, leavingHostPlayer, promotedPlayer),
+                    true);
+                rig.orchestrator.RecordHandoffAcknowledgement(promotedPlayer,
+                    new HostMigrationHandoffAcknowledgement(42, promotedPlayer, promotedPlayer),
+                    true);
+
+                Assert.AreEqual(1, rig.orchestrator.pendingHostHandoffAcknowledgementCount);
+
+                rig.orchestrator.RecordHandoffAcknowledgement(promotedPlayer,
+                    new HostMigrationHandoffAcknowledgement(42, leavingHostPlayer, promotedPlayer),
+                    true);
+
+                Assert.AreEqual(0, rig.orchestrator.pendingHostHandoffAcknowledgementCount);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void HostHandoffAcknowledgementsIgnoreLeavingHostAndDepartedPlayers()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var leavingHostPlayer = HostMigrationContextFactory.Player(1);
+                var promotedPlayer = HostMigrationContextFactory.Player(2);
+                var departedPlayer = HostMigrationContextFactory.Player(5);
+                var request = new HostMigrationHandoffRequest(42, leavingHostPlayer, promotedPlayer);
+
+                rig.orchestrator.RecordLocalPlayer(leavingHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(leavingHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(promotedPlayer);
+                rig.orchestrator.RecordPlayerJoined(departedPlayer);
+                rig.orchestrator.RecordPlayerLeft(departedPlayer);
+
+                rig.orchestrator.StartHostHandoffAcknowledgements(request);
+
+                Assert.AreEqual(1, rig.orchestrator.pendingHostHandoffAcknowledgementCount);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void HostHandoffAcknowledgementsTreatServerSideLeaveAsHandled()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var leavingHostPlayer = HostMigrationContextFactory.Player(1);
+                var promotedPlayer = HostMigrationContextFactory.Player(2);
+                var request = new HostMigrationHandoffRequest(42, leavingHostPlayer, promotedPlayer);
+
+                rig.orchestrator.RecordLocalPlayer(leavingHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(leavingHostPlayer);
+                rig.orchestrator.RecordPlayerJoined(promotedPlayer);
+                rig.orchestrator.StartHostHandoffAcknowledgements(request);
+
+                Assert.AreEqual(1, rig.orchestrator.pendingHostHandoffAcknowledgementCount);
+
+                rig.orchestrator.RecordPlayerLeft(promotedPlayer, true);
+
+                Assert.AreEqual(0, rig.orchestrator.pendingHostHandoffAcknowledgementCount);
             }
             finally
             {

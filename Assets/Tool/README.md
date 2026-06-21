@@ -64,7 +64,7 @@ The `HostMigrationOrchestrator` inspector has two play-mode buttons:
 - `Begin Host Handoff (Host)`: use this on the current host when the host wants to leave but the game should continue.
 - `Simulate Lost Host (Client)`: use this on a client-only process to run the same migration path the client would run after losing the host.
 
-`Begin Host Handoff` selects a replacement player while excluding the leaving host's local player. It broadcasts that selection to the connected clients, waits `Host Handoff Disconnect Delay Seconds`, then stops the leaving host's client and server. Receiving clients force the same promoted player selection and start migration immediately.
+`Begin Host Handoff` selects a replacement player while excluding the leaving host's local player. It broadcasts that selection to the connected clients, waits for the clients to acknowledge that they accepted and prepared the handoff request, then stops the leaving host's client and server. `Host Handoff Timeout Seconds` is the maximum wait before the host leaves anyway. Receiving clients force the same promoted player selection and start migration as soon as they are ready.
 
 For PurrTransport relay testing:
 

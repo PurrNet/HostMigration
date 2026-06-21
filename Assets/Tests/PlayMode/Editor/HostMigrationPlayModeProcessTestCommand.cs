@@ -98,7 +98,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
             orchestrator.networkManager = networkManager;
             orchestrator.transportAdapter = adapter;
             orchestrator.migrationDelaySeconds = 0.1f;
-            orchestrator.hostHandoffDisconnectDelaySeconds = 0.25f;
+            orchestrator.hostHandoffTimeoutSeconds = 2f;
             bootstrap.Configure(networkManager, transport, orchestrator);
 
             EditorSceneManager.SaveScene(scene, ScenePath);
