@@ -17,14 +17,14 @@ namespace PurrNet.HostMigration
             {
                 var player = context.players[i];
 
-                if (player.isServer)
+                if (player.isServer || player.isBot)
                     continue;
 
                 if (promotedPlayer.isServer || player.id.value < promotedPlayer.id.value)
                     promotedPlayer = player;
             }
 
-            return !promotedPlayer.isServer;
+            return !promotedPlayer.isServer && !promotedPlayer.isBot;
         }
     }
 }

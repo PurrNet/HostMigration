@@ -1,4 +1,5 @@
 using System;
+using PurrNet.Packing;
 using UnityEngine;
 
 namespace PurrNet.HostMigration
@@ -47,9 +48,9 @@ namespace PurrNet.HostMigration
         }
 
         public static HostMigrationTarget FromEndpoint(HostMigrationEndpoint endpoint,
-            string provider = "direct")
+            string provider = "direct", string sessionId = null)
         {
-            return new HostMigrationTarget(provider, endpoint.address, endpoint.port);
+            return new HostMigrationTarget(provider, endpoint.address, endpoint.port, sessionId);
         }
 
         public string provider => _provider;
@@ -62,24 +63,79 @@ namespace PurrNet.HostMigration
 
         public string payloadJson => _payloadJson;
 
+        public HostMigrationTarget WithSessionId(string sessionId)
+        {
+            return new HostMigrationTarget(_provider, _address, _port, sessionId, _payloadJson);
+        }
+
         public HostMigrationEndpoint endpoint => new HostMigrationEndpoint(_address, _port);
+
+        /// <summary>
+        /// True when the target carries an opaque transport address. Some peer transports do
+        /// not use ports, so this is intentionally broader than <see cref="hasDirectEndpoint"/>.
+        /// </summary>
+        public bool hasAddress => !string.IsNullOrWhiteSpace(_address);
 
         public bool hasDirectEndpoint => endpoint.isValid;
 
         public bool isValid =>
-            hasDirectEndpoint ||
+            hasAddress ||
             !string.IsNullOrWhiteSpace(_sessionId) ||
             !string.IsNullOrWhiteSpace(_payloadJson);
 
         public override string ToString()
         {
-            if (hasDirectEndpoint)
-                return $"{_provider}:{_address}:{_port}";
+            if (hasAddress)
+                return _port == 0
+                    ? $"{_provider}:{_address}"
+                    : $"{_provider}:{_address}:{_port}";
 
             if (!string.IsNullOrWhiteSpace(_sessionId))
                 return $"{_provider}:session:{_sessionId}";
 
             return isValid ? $"{_provider}:payload" : "<unset>";
+        }
+    }
+
+    /// <summary>
+    /// Non-secret transport target advertised by a healthy host for one player. The payload is
+    /// opaque to the orchestrator; the matching transport adapter owns its interpretation.
+    /// Keeping this directory warm lets surviving peers rebind after an unclean host loss.
+    /// </summary>
+    [Serializable]
+    public struct HostMigrationTransportTargetRecord : IPackedAuto
+    {
+        public PlayerID player;
+        public string provider;
+        public string address;
+        public ushort port;
+        public string sessionId;
+        public string payload;
+
+        public HostMigrationTransportTargetRecord(PlayerID player, HostMigrationTarget target)
+        {
+            this.player = player;
+            provider = target.provider ?? string.Empty;
+            address = target.address ?? string.Empty;
+            port = target.port;
+            sessionId = target.sessionId ?? string.Empty;
+            payload = target.payloadJson ?? string.Empty;
+        }
+
+        public HostMigrationTarget target => new HostMigrationTarget(
+            provider, address, port, sessionId, payload);
+
+        public bool isValid => !player.isServer && !player.isBot && target.isValid;
+    }
+
+    [Serializable]
+    internal struct HostMigrationTransportTargetSnapshot : IPackedAuto
+    {
+        public HostMigrationTransportTargetRecord[] records;
+
+        public HostMigrationTransportTargetSnapshot(HostMigrationTransportTargetRecord[] records)
+        {
+            this.records = records ?? Array.Empty<HostMigrationTransportTargetRecord>();
         }
     }
 }

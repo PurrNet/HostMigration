@@ -36,5 +36,40 @@ namespace PurrNet.HostMigration.Tests
             Assert.AreEqual(promoted, plan.promotedPlayer);
             Assert.AreEqual("Lowest player ID", plan.reason);
         }
+
+        [Test]
+        public void PlanOwnsCanonicalExpectedPlayerRoster()
+        {
+            var local = HostMigrationContextFactory.Player(5);
+            var promoted = HostMigrationContextFactory.Player(2);
+            var bot = HostMigrationContextFactory.Player(3, true);
+            var source = new[] { local, bot, promoted, local };
+            var plan = new HostMigrationPlan(HostMigrationDecision.TransferToServer,
+                local, promoted, new HostMigrationTarget("relay", null, 0, "room-v1"),
+                null, "test", 4, false, source);
+
+            source[0] = HostMigrationContextFactory.Player(99);
+
+            Assert.AreEqual(2, plan.expectedPlayers.Count);
+            Assert.AreEqual(promoted, plan.expectedPlayers[0]);
+            Assert.AreEqual(local, plan.expectedPlayers[1]);
+            Assert.IsTrue(plan.ContainsExpectedPlayer(promoted));
+            Assert.IsFalse(plan.ContainsExpectedPlayer(bot));
+        }
+
+        [Test]
+        public void TargetSessionCanBeResolvedWithoutLosingRouteMetadata()
+        {
+            var target = new HostMigrationTarget("relay", "relay.example", 7777,
+                null, "{\"room\":\"test\"}");
+
+            var resolved = target.WithSessionId("room-incarnation-v1");
+
+            Assert.AreEqual("room-incarnation-v1", resolved.sessionId);
+            Assert.AreEqual(target.provider, resolved.provider);
+            Assert.AreEqual(target.address, resolved.address);
+            Assert.AreEqual(target.port, resolved.port);
+            Assert.AreEqual(target.payloadJson, resolved.payloadJson);
+        }
     }
 }

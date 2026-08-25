@@ -22,8 +22,46 @@ namespace PurrNet.HostMigration.Tests.PlayMode
         private int _handoffsStarted;
         private bool _claimedHandoff;
         private bool _successMarked;
+        private float _lastMigrationActivityAt;
+        private const float ClaimSettleSeconds = 1f;
 
         private string countPath => Path.Combine(_args.coordinationPath, "handoff-count.txt");
+
+        private float _nextHeartbeatAt;
+
+        private void Update()
+        {
+            if (_args == null || Time.realtimeSinceStartup < _nextHeartbeatAt)
+                return;
+
+            _nextHeartbeatAt = Time.realtimeSinceStartup + 1f;
+            Debug.Log($"[HM Heartbeat] t={Time.realtimeSinceStartup:0.0} " +
+                      $"pid={System.Diagnostics.Process.GetCurrentProcess().Id} " +
+                      $"port={(_transport ? _transport.serverPort : 0)} " +
+                      $"cleaning={DescribeCleaning()} " +
+                      $"serverTick={DescribeTick(true)} clientTick={DescribeTick(false)} {DescribeState()}");
+        }
+
+        private string DescribeCleaning()
+        {
+            if (!_networkManager)
+                return "<none>";
+
+            var type = typeof(NetworkManager);
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var cleaningClient = type.GetField("_isCleaningClient", flags)?.GetValue(_networkManager);
+            var cleaningServer = type.GetField("_isCleaningServer", flags)?.GetValue(_networkManager);
+            return $"{cleaningClient}/{cleaningServer}";
+        }
+
+        private string DescribeTick(bool asServer)
+        {
+            if (!_networkManager ||
+                !_networkManager.TryGetModule(out PurrNet.Modules.TickManager tick, asServer))
+                return "<none>";
+            return tick.localTick.ToString();
+        }
 
         internal void Configure(NetworkManager networkManager, UDPTransport transport,
             HostMigrationOrchestrator orchestrator)
@@ -87,7 +125,12 @@ namespace PurrNet.HostMigration.Tests.PlayMode
             _networkManager.onLocalPlayerReceivedID += player =>
                 Debug.Log($"[HM Process] localPlayer={player}: {DescribeState()}");
             _networkManager.onPlayerJoined += (player, isReconnect, asServer) =>
+            {
+                _lastMigrationActivityAt = Time.realtimeSinceStartup;
                 Debug.Log($"[HM Process] playerJoined={player}, reconnect={isReconnect}, asServer={asServer}: {DescribeState()}");
+            };
+            _networkManager.onHostMigrationPlayerReady += (player, transition) =>
+                _lastMigrationActivityAt = Time.realtimeSinceStartup;
             _networkManager.onPlayerLeft += (player, asServer) =>
                 Debug.Log($"[HM Process] playerLeft={player}, asServer={asServer}: {DescribeState()}");
             _orchestrator.planSelected += plan =>
@@ -219,7 +262,9 @@ namespace PurrNet.HostMigration.Tests.PlayMode
                 return false;
 
             var expectedPlayers = Mathf.Max(2, _args.clientCount + 1 - handoffCount);
-            return _networkManager.isServer &&
+            return Time.realtimeSinceStartup - _lastMigrationActivityAt >= ClaimSettleSeconds &&
+                   !_networkManager.isHostMigrationRosterPending &&
+                   _networkManager.isServer &&
                    _networkManager.isClient &&
                    _networkManager.serverState == ConnectionState.Connected &&
                    _networkManager.clientState == ConnectionState.Connected &&
