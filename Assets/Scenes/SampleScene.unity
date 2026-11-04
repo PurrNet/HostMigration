@@ -484,7 +484,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: PurrNet.HostMigration.Runtime::PurrNet.HostMigration.HostMigrationOrchestrator
   _networkManager: {fileID: 510944753}
   _strategy: {fileID: 0}
-  _transportAdapter: {fileID: 11400000, guid: 120dd52f5f6de8e49ae6ac8bb43728bc, type: 2}
+  _transportAdapter: {fileID: 0}
   _migrateAutomaticallyOnDisconnect: 1
   _ignoreClientRequestedDisconnects: 1
   _migrationDelaySeconds: 0.25

@@ -1,3 +1,39 @@
+# Unreleased
+
+### Breaking Changes
+
+* require PurrNet `dev` after `1.26.0-beta.5`; the unmerged PurrNet host-migration branch APIs are no longer used
+* drive PurrNet's `PromoteToServer()` / `TransferToNewServer()` through an awaitable wrapper bounded by
+  `hostMigrationTimeout` and cancelled through `CancelHostMigration()`; success is a connected server (promotion) or a
+  connected client with a ready local player (transfer)
+* `HostMigrationTransportAdapter.ShouldRetryAfterTransitionFailure` now receives a `HostMigrationTransitionOutcome`
+* remove session/term-scoped reconciliation (`ConfigureHostMigrationSession`, transition options) and the
+  session/term overloads of `ConfirmHostMigrationPlayerDeparture` and `FinalizeHostMigrationRoster`
+* `migrationPlayerReady` is now `Action<PlayerID>` and `migrationRosterCompleted` is now `Action`, forwarded from
+  PurrNet's promoted-host roster
+* rewrite `PurrTransportRelayHostMigrationAdapter` on `PurrTransport.ClaimHostMigrationAsync` /
+  `AuthorizeHostMigrationAsync`: activation leases, claim IDs and indeterminate-activation reconciliation are gone;
+  the bundled adapter asset is removed (the adapter is created automatically)
+
+### Features
+
+* keep the client world across failed promotion or transfer attempts (`keepClientStateOnFailedHostMigration`) so
+  adapter retries start from it, and release it when the migration gives up
+* forward the promoted host's roster: `pendingHostMigrationPlayers`, `isHostMigrationRosterPending`,
+  `ConfirmHostMigrationPlayerDeparture(PlayerID)`, `migrationPlayerReady`, `migrationPlayerDeparted`,
+  `migrationRosterCompleted`; the rejoin grace follows `Migration Timeout Seconds`
+* use `NetworkManager.onClientDisconnected` and its `wasLocalRequest` to tell local disconnects from host loss
+* PurrTransport relay rooms: lost-host claims fence on the generation PurrTransport got from the join details
+  (read from `/migration/current` only on older relays), retry briefly while the relay still sees the old host
+  (`host_connected`), and transfer to the relay's winner after a lost race (`generation_mismatch`)
+* relay graceful handoff: the leaving host gets a one-use authorization from `/migration/authorize` and sends it
+  privately to the nominee, who claims while the old host is still connected; needs a PurrLay relay with
+  `/migration/authorize`
+* classify relay refusals by `RelayMigrationRejectedException.code`, with message checks kept for older relays
+* automatic peer routes for `UDPTransport` and peer-to-peer `SteamTransport` through
+  `IHostMigrationPeerEndpointTransport`
+* add `HostMigrationContext.authoritativeHostTerm`
+
 # 1.0.0-preview.2 (2026-08-23)
 
 ### Bug Fixes

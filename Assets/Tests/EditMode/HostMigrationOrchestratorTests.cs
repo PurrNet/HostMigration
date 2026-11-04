@@ -147,108 +147,6 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [Test]
-        public void PeerTransportIsAutoAdaptedAndConsumesReplicatedEndpoint()
-        {
-            var gameObject = new GameObject("HostMigrationPeerTransportTests");
-            var adapter = ScriptableObject.CreateInstance<PeerEndpointHostMigrationTransportAdapter>();
-            var directAdapter = ScriptableObject.CreateInstance<DirectEndpointHostMigrationTransportAdapter>();
-            try
-            {
-                var peerTransport = gameObject.AddComponent<HostMigrationPeerTestTransport>();
-                var manager = gameObject.AddComponent<NetworkManager>();
-                manager.transport = peerTransport;
-                var orchestrator = gameObject.AddComponent<HostMigrationOrchestrator>();
-                orchestrator.networkManager = manager;
-
-                Assert.IsInstanceOf<PeerEndpointHostMigrationTransportAdapter>(
-                    orchestrator.transportAdapter);
-
-                var localPlayer = HostMigrationContextFactory.Player(5);
-                var promotedPlayer = HostMigrationContextFactory.Player(2);
-                var advertised = new HostMigrationTarget("peer", "opaque-peer-2", 0,
-                    "session-1");
-                var context = new HostMigrationContext(manager, localPlayer, true,
-                    new[] { promotedPlayer, localPlayer }, false,
-                    ConnectionState.Disconnected, ConnectionState.Disconnected,
-                    sessionId: "session-1",
-                    transportTargets: new[]
-                    {
-                        new HostMigrationTransportTargetRecord(promotedPlayer, advertised)
-                    });
-
-                Assert.IsTrue(adapter.TryCreateTransferTarget(context, promotedPlayer,
-                    out var target, out var failure), failure);
-                Assert.AreEqual("opaque-peer-2", target.address);
-                Assert.AreEqual("session-1", target.sessionId);
-
-                var plan = new HostMigrationPlan(HostMigrationDecision.TransferToServer,
-                    localPlayer, promotedPlayer, target, adapter, "test", 2, false,
-                    context.players);
-                var result = new HostMigrationPreparationResult();
-                var routine = adapter.PrepareTransfer(plan, context, result);
-                while (routine.MoveNext())
-                {
-                }
-
-                Assert.IsTrue(result.succeeded, result.failure);
-                Assert.AreEqual("opaque-peer-2", peerTransport.preparedEndpoint.address);
-                Assert.IsFalse(peerTransport.preparedForPromotion);
-
-                Assert.IsTrue(adapter.TryCreatePromotionTarget(context, localPlayer,
-                    out var promotionTarget, out failure), failure);
-                var promotionPlan = new HostMigrationPlan(
-                    HostMigrationDecision.PromoteToServer, localPlayer, localPlayer,
-                    promotionTarget, adapter, "test", 2, false, context.players);
-                var promotionResult = new HostMigrationPreparationResult();
-                routine = adapter.PreparePromotion(promotionPlan, context, promotionResult);
-                while (routine.MoveNext())
-                {
-                }
-
-                Assert.IsTrue(promotionResult.succeeded, promotionResult.failure);
-                Assert.IsTrue(peerTransport.preparedForPromotion);
-                Assert.IsFalse(peerTransport.preparedEndpoint.isValid,
-                    "Promotion delegates an empty endpoint to the transport's native self route.");
-
-                var wrongProviderContext = new HostMigrationContext(manager, localPlayer, true,
-                    new[] { promotedPlayer, localPlayer }, false,
-                    ConnectionState.Disconnected, ConnectionState.Disconnected,
-                    sessionId: "session-1",
-                    transportTargets: new[]
-                    {
-                        new HostMigrationTransportTargetRecord(promotedPlayer,
-                            new HostMigrationTarget("direct", "wrong-for-peer", 9000,
-                                "session-1"))
-                    });
-                Assert.IsTrue(adapter.TryCreateTransferTarget(wrongProviderContext,
-                    promotedPlayer, out var peerFallback, out failure), failure);
-                Assert.IsFalse(peerFallback.hasAddress,
-                    "The peer adapter must not consume another provider's cached route.");
-
-                var peerOnlyContext = new HostMigrationContext(manager, localPlayer, true,
-                    new[] { promotedPlayer, localPlayer }, false,
-                    ConnectionState.Disconnected, ConnectionState.Disconnected,
-                    sessionId: "session-1",
-                    transportTargets: new[]
-                    {
-                        new HostMigrationTransportTargetRecord(promotedPlayer,
-                            new HostMigrationTarget("peer", "wrong-for-direct", 0,
-                                "session-1"))
-                    });
-                Assert.IsTrue(directAdapter.TryCreateTransferTarget(peerOnlyContext,
-                    promotedPlayer, out var directFallback, out failure), failure);
-                Assert.IsFalse(directFallback.hasAddress,
-                    "The direct adapter must not consume another provider's cached route.");
-            }
-            finally
-            {
-                Object.DestroyImmediate(directAdapter);
-                Object.DestroyImmediate(adapter);
-                Object.DestroyImmediate(gameObject);
-            }
-        }
-
-        [Test]
         public void PromotedHostRetainsRoutesUntilPeersReconnect()
         {
             var waitingPeer = HostMigrationContextFactory.Player(2);
@@ -519,8 +417,6 @@ namespace PurrNet.HostMigration.Tests
                 provider.sessionId = "match-incarnation-v1";
                 Assert.IsTrue(rig.orchestrator.TryCreatePlan(out var scopedPlan));
                 Assert.AreEqual("match-incarnation-v1", scopedPlan.target.sessionId);
-                Assert.IsTrue(new HostMigrationTransitionOptions(
-                    scopedPlan.target.sessionId, scopedPlan.hostTerm).canReconcile);
             }
             finally
             {
@@ -579,51 +475,6 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [Test]
-        public void ScopedReadinessIsObservableAndCompletionIsReportedOnce()
-        {
-            var rig = OrchestratorRig.Create();
-            try
-            {
-                var transition = new HostMigrationTransitionOptions(
-                    "relay-incarnation-v1", 6);
-                var player = HostMigrationContextFactory.Player(2);
-                var readyCount = 0;
-                var completedCount = 0;
-                HostMigrationTransitionOptions observed = default;
-                rig.orchestrator.migrationPlayerReady += (readyPlayer, readyTransition) =>
-                {
-                    Assert.AreEqual(player, readyPlayer);
-                    observed = readyTransition;
-                    readyCount++;
-                };
-                rig.orchestrator.migrationRosterCompleted += completedTransition =>
-                {
-                    Assert.AreEqual(transition, completedTransition);
-                    completedCount++;
-                };
-                SetNetworkRole(rig.networkManager, "isServer", true);
-                rig.networkManager.ConfigureHostMigrationSession(transition);
-                rig.orchestrator.RecordCurrentHost(player, 6);
-
-                InvokePrivate(rig.orchestrator, "OnHostMigrationPlayerReady",
-                    player, transition);
-                InvokePrivate(rig.orchestrator, "OnHostMigrationPlayerReady",
-                    player, transition);
-
-                Assert.AreEqual(2, readyCount,
-                    "Readiness remains an observation of each exact core notification.");
-                Assert.AreEqual(transition, observed);
-                Assert.AreEqual(1, completedCount,
-                    "Roster completion is emitted once for an exact session and epoch.");
-                Assert.IsFalse(rig.orchestrator.isHostMigrationRosterPending);
-            }
-            finally
-            {
-                rig.Destroy();
-            }
-        }
-
-        [Test]
         public void TryCreatePlanFailsWhenDirectTransferRequiresMissingEndpoint()
         {
             var rig = OrchestratorRig.Create();
@@ -648,21 +499,104 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [Test]
-        public void ClientRequestedDisconnectDoesNotStartAutomaticMigration()
+        public void PeerTransportIsAutoAdaptedAndConsumesReplicatedEndpoint()
         {
-            var rig = OrchestratorRig.Create();
+            var gameObject = new GameObject("HostMigrationPeerTransportTests");
+            var adapter = ScriptableObject.CreateInstance<PeerEndpointHostMigrationTransportAdapter>();
+            var directAdapter = ScriptableObject.CreateInstance<DirectEndpointHostMigrationTransportAdapter>();
             try
             {
-                rig.SeedDisconnectSnapshot();
-                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
-                rig.orchestrator.RecordClientDisconnected(new ClientDisconnectInfo(
-                    new Connection(1), DisconnectReason.ServerRequest, true));
+                var peerTransport = gameObject.AddComponent<HostMigrationPeerTestTransport>();
+                var manager = gameObject.AddComponent<NetworkManager>();
+                manager.transport = peerTransport;
+                var orchestrator = gameObject.AddComponent<HostMigrationOrchestrator>();
+                orchestrator.networkManager = manager;
 
-                Assert.IsFalse(rig.orchestrator.isMigrating);
+                Assert.IsInstanceOf<PeerEndpointHostMigrationTransportAdapter>(
+                    orchestrator.transportAdapter);
+
+                var localPlayer = HostMigrationContextFactory.Player(5);
+                var promotedPlayer = HostMigrationContextFactory.Player(2);
+                var advertised = new HostMigrationTarget("peer", "opaque-peer-2", 0,
+                    "session-1");
+                var context = new HostMigrationContext(manager, localPlayer, true,
+                    new[] { promotedPlayer, localPlayer }, false,
+                    ConnectionState.Disconnected, ConnectionState.Disconnected,
+                    sessionId: "session-1",
+                    transportTargets: new[]
+                    {
+                        new HostMigrationTransportTargetRecord(promotedPlayer, advertised)
+                    });
+
+                Assert.IsTrue(adapter.TryCreateTransferTarget(context, promotedPlayer,
+                    out var target, out var failure), failure);
+                Assert.AreEqual("opaque-peer-2", target.address);
+                Assert.AreEqual("session-1", target.sessionId);
+
+                var plan = new HostMigrationPlan(HostMigrationDecision.TransferToServer,
+                    localPlayer, promotedPlayer, target, adapter, "test", 2, false,
+                    context.players);
+                var result = new HostMigrationPreparationResult();
+                var routine = adapter.PrepareTransfer(plan, context, result);
+                while (routine.MoveNext())
+                {
+                }
+
+                Assert.IsTrue(result.succeeded, result.failure);
+                Assert.AreEqual("opaque-peer-2", peerTransport.preparedEndpoint.address);
+                Assert.IsFalse(peerTransport.preparedForPromotion);
+
+                Assert.IsTrue(adapter.TryCreatePromotionTarget(context, localPlayer,
+                    out var promotionTarget, out failure), failure);
+                var promotionPlan = new HostMigrationPlan(
+                    HostMigrationDecision.PromoteToServer, localPlayer, localPlayer,
+                    promotionTarget, adapter, "test", 2, false, context.players);
+                var promotionResult = new HostMigrationPreparationResult();
+                routine = adapter.PreparePromotion(promotionPlan, context, promotionResult);
+                while (routine.MoveNext())
+                {
+                }
+
+                Assert.IsTrue(promotionResult.succeeded, promotionResult.failure);
+                Assert.IsTrue(peerTransport.preparedForPromotion);
+                Assert.IsFalse(peerTransport.preparedEndpoint.isValid,
+                    "Promotion delegates an empty endpoint to the transport's native self route.");
+
+                var wrongProviderContext = new HostMigrationContext(manager, localPlayer, true,
+                    new[] { promotedPlayer, localPlayer }, false,
+                    ConnectionState.Disconnected, ConnectionState.Disconnected,
+                    sessionId: "session-1",
+                    transportTargets: new[]
+                    {
+                        new HostMigrationTransportTargetRecord(promotedPlayer,
+                            new HostMigrationTarget("direct", "wrong-for-peer", 9000,
+                                "session-1"))
+                    });
+                Assert.IsTrue(adapter.TryCreateTransferTarget(wrongProviderContext,
+                    promotedPlayer, out var peerFallback, out failure), failure);
+                Assert.IsFalse(peerFallback.hasAddress,
+                    "The peer adapter must not consume another provider's cached route.");
+
+                var peerOnlyContext = new HostMigrationContext(manager, localPlayer, true,
+                    new[] { promotedPlayer, localPlayer }, false,
+                    ConnectionState.Disconnected, ConnectionState.Disconnected,
+                    sessionId: "session-1",
+                    transportTargets: new[]
+                    {
+                        new HostMigrationTransportTargetRecord(promotedPlayer,
+                            new HostMigrationTarget("peer", "wrong-for-direct", 0,
+                                "session-1"))
+                    });
+                Assert.IsTrue(directAdapter.TryCreateTransferTarget(peerOnlyContext,
+                    promotedPlayer, out var directFallback, out failure), failure);
+                Assert.IsFalse(directFallback.hasAddress,
+                    "The direct adapter must not consume another provider's cached route.");
             }
             finally
             {
-                rig.Destroy();
+                Object.DestroyImmediate(directAdapter);
+                Object.DestroyImmediate(adapter);
+                Object.DestroyImmediate(gameObject);
             }
         }
 
@@ -690,6 +624,150 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [Test]
+        public void NetworkManagerClientDisconnectStartsMigrationUnlessLocal()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            try
+            {
+                adapter.yieldBeforePromotionPreparation = true;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.SeedDisconnectSnapshot();
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+
+                RaiseNetworkManagerEvent(rig.networkManager, "onClientDisconnected",
+                    new ClientDisconnectInfo(new Connection(1), DisconnectReason.ClientRequest, true));
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+
+                RaiseNetworkManagerEvent(rig.networkManager, "onClientDisconnected",
+                    new ClientDisconnectInfo(new Connection(1), DisconnectReason.Timeout, false));
+                Assert.IsTrue(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void PromotedHostRosterIsForwardedFromNetworkManager()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var player = HostMigrationContextFactory.Player(4);
+                PlayerID ready = default, departed = default;
+                var completed = 0;
+                rig.orchestrator.migrationPlayerReady += p => ready = p;
+                rig.orchestrator.migrationPlayerDeparted += p => departed = p;
+                rig.orchestrator.migrationRosterCompleted += () => completed++;
+
+                Assert.IsFalse(rig.orchestrator.isHostMigrationRosterPending);
+                Assert.AreEqual(0, rig.orchestrator.pendingHostMigrationPlayers.Count);
+                Assert.IsFalse(rig.orchestrator.ConfirmHostMigrationPlayerDeparture(player));
+
+                RaiseNetworkManagerEvent(rig.networkManager, "onHostMigrationPlayerReturned", player);
+                RaiseNetworkManagerEvent(rig.networkManager, "onHostMigrationPlayerDeparted",
+                    HostMigrationContextFactory.Player(6));
+                RaiseNetworkManagerEvent(rig.networkManager, "onHostMigrationRosterSettled");
+
+                Assert.AreEqual(player, ready);
+                Assert.AreEqual(HostMigrationContextFactory.Player(6), departed);
+                Assert.AreEqual(1, completed);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void PromotionStopsWaitingForTheHostThatLeft()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var leavingHost = HostMigrationContextFactory.Player(1);
+                var localPlayer = HostMigrationContextFactory.Player(2);
+                var peer = HostMigrationContextFactory.Player(3);
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordPlayerJoined(leavingHost);
+                rig.orchestrator.RecordPlayerJoined(peer);
+                rig.orchestrator.RecordCurrentHost(leavingHost, 4);
+                rig.orchestrator.RecordHandoffRequest(
+                    new HostMigrationHandoffRequest(7, leavingHost, localPlayer, 5, false));
+
+                // What PurrNet's promotion captured from the promoted client's player list.
+                var pending = (List<PlayerID>)typeof(NetworkManager).GetField("_hostMigrationPendingPlayers",
+                    BindingFlags.Instance | BindingFlags.NonPublic).GetValue(rig.networkManager);
+                pending.Add(leavingHost);
+                pending.Add(peer);
+
+                PlayerID departed = default;
+                rig.orchestrator.migrationPlayerDeparted += p => departed = p;
+                InvokePrivate(rig.orchestrator, "ConfirmKnownDepartures");
+
+                Assert.AreEqual(leavingHost, departed);
+                CollectionAssert.AreEqual(new[] { peer }, rig.orchestrator.pendingHostMigrationPlayers);
+                Assert.IsTrue(rig.orchestrator.isHostMigrationRosterPending);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void UdpAndPurrTransportAreAutoAdapted()
+        {
+            var udpObject = new GameObject("HostMigrationUdpAutoAdapt");
+            var relayObject = new GameObject("HostMigrationRelayAutoAdapt");
+            try
+            {
+                var udp = udpObject.AddComponent<UDPTransport>();
+                var udpManager = udpObject.AddComponent<NetworkManager>();
+                udpManager.transport = udp;
+                var udpOrchestrator = udpObject.AddComponent<HostMigrationOrchestrator>();
+                udpOrchestrator.networkManager = udpManager;
+                Assert.IsInstanceOf<PeerEndpointHostMigrationTransportAdapter>(
+                    udpOrchestrator.transportAdapter);
+
+                var relay = relayObject.AddComponent<PurrTransport>();
+                var relayManager = relayObject.AddComponent<NetworkManager>();
+                relayManager.transport = relay;
+                var relayOrchestrator = relayObject.AddComponent<HostMigrationOrchestrator>();
+                relayOrchestrator.networkManager = relayManager;
+                Assert.IsInstanceOf<PurrTransportRelayHostMigrationAdapter>(
+                    relayOrchestrator.transportAdapter);
+            }
+            finally
+            {
+                Object.DestroyImmediate(udpObject);
+                Object.DestroyImmediate(relayObject);
+            }
+        }
+
+        [Test]
+        public void ClientRequestedDisconnectDoesNotStartAutomaticMigration()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                rig.SeedDisconnectSnapshot();
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+                rig.orchestrator.RecordTransportDisconnected(
+                    new Connection(1), DisconnectReason.ClientRequest, false);
+
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
         public void AutomaticDisconnectRequiresAuthoritativeHostState()
         {
             var rig = OrchestratorRig.Create();
@@ -701,8 +779,8 @@ namespace PurrNet.HostMigration.Tests
                 rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(1));
                 rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
                 rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
-                rig.orchestrator.RecordClientDisconnected(new ClientDisconnectInfo(
-                    new Connection(1), DisconnectReason.Timeout, false));
+                rig.orchestrator.RecordTransportDisconnected(
+                    new Connection(1), DisconnectReason.Timeout, false);
 
                 Assert.IsFalse(rig.orchestrator.isMigrating);
                 StringAssert.Contains("authoritative host player", failure);
@@ -736,8 +814,8 @@ namespace PurrNet.HostMigration.Tests
                 rig.orchestrator.RecordCurrentHost(currentHighIdHost, 2);
                 rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
                 rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
-                rig.orchestrator.RecordClientDisconnected(new ClientDisconnectInfo(
-                    new Connection(1), DisconnectReason.Timeout, false));
+                rig.orchestrator.RecordTransportDisconnected(
+                    new Connection(1), DisconnectReason.Timeout, false);
 
                 Assert.IsTrue(rig.orchestrator.TryCreatePlan(out var plan));
                 Assert.AreEqual(nextHost, plan.promotedPlayer);
@@ -1325,8 +1403,8 @@ namespace PurrNet.HostMigration.Tests
                 Assert.IsTrue(rig.orchestrator.isMigrating);
                 Assert.AreEqual(0, adapter.promotionPreparationCount);
 
-                rig.orchestrator.RecordClientDisconnected(new ClientDisconnectInfo(
-                    new Connection(1), DisconnectReason.Timeout, false));
+                rig.orchestrator.RecordTransportDisconnected(
+                    new Connection(1), DisconnectReason.Timeout, false);
 
                 Assert.IsTrue(rig.orchestrator.handoffPivotedToUncleanForTests);
                 Assert.IsNull(failure);
@@ -1368,8 +1446,8 @@ namespace PurrNet.HostMigration.Tests
                 Assert.IsTrue(rig.orchestrator.isMigrating);
                 Assert.AreEqual(0, adapter.promotionPreparationCount);
 
-                rig.orchestrator.RecordClientDisconnected(new ClientDisconnectInfo(
-                    new Connection(1), DisconnectReason.Timeout, false));
+                rig.orchestrator.RecordTransportDisconnected(
+                    new Connection(1), DisconnectReason.Timeout, false);
 
                 Assert.IsTrue(rig.orchestrator.handoffPivotedToUncleanForTests);
                 Assert.IsNull(failure);
@@ -1406,8 +1484,8 @@ namespace PurrNet.HostMigration.Tests
                 rig.orchestrator.RecordHandoffMessage(leavingHost, request, false);
                 rig.orchestrator.RecordHandoffCommit(
                     new HostMigrationHandoffCommit(42, leavingHost, localPlayer, 5));
-                rig.orchestrator.RecordClientDisconnected(new ClientDisconnectInfo(
-                    new Connection(1), DisconnectReason.Timeout, false));
+                rig.orchestrator.RecordTransportDisconnected(
+                    new Connection(1), DisconnectReason.Timeout, false);
 
                 var observeUntil = Time.realtimeSinceStartup + 0.25f;
                 while (Time.realtimeSinceStartup < observeUntil)
@@ -1494,7 +1572,7 @@ namespace PurrNet.HostMigration.Tests
         public void CommittedGrantFenceFailureClearsAuthorizationAndContinuesUncleanRecovery()
         {
             var rig = OrchestratorRig.Create();
-            var adapter = ScriptableObject.CreateInstance<PurrTransportRelayHostMigrationAdapter>();
+            var adapter = ScriptableObject.CreateInstance<PivotingAdapter>();
             try
             {
                 var leavingHost = HostMigrationContextFactory.Player(1);
@@ -1506,14 +1584,14 @@ namespace PurrNet.HostMigration.Tests
                 rig.orchestrator.RecordCurrentHost(leavingHost, 4);
                 rig.orchestrator.RecordHandoffRequest(request);
                 rig.orchestrator.RecordHandoffAuthorization(
-                    new HostMigrationHandoffAuthorization(42, "purrtransport", "grant"));
+                    new HostMigrationHandoffAuthorization(42, "test", "grant"));
                 rig.orchestrator.RecordHandoffCommit(
                     new HostMigrationHandoffCommit(42, leavingHost, localPlayer, 5));
 
                 var context = new HostMigrationContext(rig.networkManager, localPlayer, true,
                     new[] { localPlayer }, false, ConnectionState.Connected,
                     ConnectionState.Disconnected,
-                    new HostMigrationHandoffAuthorization(42, "purrtransport", "grant"),
+                    new HostMigrationHandoffAuthorization(42, "test", "grant"),
                     true, leavingHost, true, "attempt", true);
                 var plan = new HostMigrationPlan(HostMigrationDecision.PromoteToServer,
                     localPlayer, localPlayer, default, adapter, "committed graceful", 5);
@@ -1525,7 +1603,7 @@ namespace PurrNet.HostMigration.Tests
                 {
                     plan,
                     context,
-                    "{\"code\":\"migration_grant_expired\",\"error\":\"expired\",\"retryable\":false}",
+                    "grant expired",
                     null
                 };
 
@@ -2705,13 +2783,19 @@ namespace PurrNet.HostMigration.Tests
                 rig.orchestrator.migrationDelaySeconds = 0f;
                 rig.orchestrator.migrationTimeoutSeconds = 0.25f;
                 rig.orchestrator.migrationFailed += reason => failure = reason;
+                // The bare NetworkManager is not set up (no NetworkRules, transport never initialized), so
+                // PurrNet's promotion throws, logs it, and rolls back. That is the transition failure under test.
+                LogAssert.Expect(LogType.Exception, new System.Text.RegularExpressions.Regex(".+"));
+                // PurrNet's rollback then stops a listener whose server modules were never registered and
+                // throws again (NullReferenceException in ModulesCollection.OnConnectionState).
+                LogAssert.Expect(LogType.Exception, new System.Text.RegularExpressions.Regex(".+"));
                 rig.orchestrator.RecordLocalPlayer(localPlayer);
                 rig.orchestrator.RecordPlayerJoined(host);
                 rig.orchestrator.RecordCurrentHost(host);
                 rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
                 rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
-                rig.orchestrator.RecordClientDisconnected(new ClientDisconnectInfo(
-                    new Connection(1), DisconnectReason.Timeout, false));
+                rig.orchestrator.RecordTransportDisconnected(
+                    new Connection(1), DisconnectReason.Timeout, false);
 
                 var timeout = Time.realtimeSinceStartup + 1f;
                 while (rig.orchestrator.isMigrating && Time.realtimeSinceStartup < timeout)
@@ -2719,6 +2803,10 @@ namespace PurrNet.HostMigration.Tests
 
                 Assert.IsFalse(rig.orchestrator.isMigrating);
                 Assert.IsFalse(rig.orchestrator.isPreservingClientStateForHostMigration);
+                Assert.IsFalse(rig.networkManager.isClientStatePreservedForHostMigration,
+                    "The final failure must release the client state PurrNet kept for a retry.");
+                Assert.IsFalse(rig.networkManager.keepClientStateOnFailedHostMigration,
+                    "The orchestrator restores the NetworkManager setting after each attempt.");
                 Assert.IsNotNull(failure);
                 Assert.AreEqual(1, adapter.cancelPreparationCount);
             }
@@ -2748,8 +2836,8 @@ namespace PurrNet.HostMigration.Tests
                 rig.orchestrator.RecordCurrentHost(host);
                 rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
                 rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
-                rig.orchestrator.RecordClientDisconnected(new ClientDisconnectInfo(
-                    new Connection(1), DisconnectReason.Timeout, false));
+                rig.orchestrator.RecordTransportDisconnected(
+                    new Connection(1), DisconnectReason.Timeout, false);
 
                 yield return null;
 
@@ -2972,6 +3060,33 @@ namespace PurrNet.HostMigration.Tests
             }
         }
 
+        private sealed class PivotingAdapter : HostMigrationTransportAdapter
+        {
+            public override bool CanHandle(HostMigrationContext context) => true;
+
+            public override bool TryCreatePromotionTarget(HostMigrationContext context,
+                PlayerID promotedPlayer, out HostMigrationTarget target, out string failure)
+            {
+                target = default;
+                failure = null;
+                return true;
+            }
+
+            public override bool TryCreateTransferTarget(HostMigrationContext context,
+                PlayerID promotedPlayer, out HostMigrationTarget target, out string failure)
+            {
+                target = default;
+                failure = null;
+                return true;
+            }
+
+            public override bool ShouldPivotCommittedHandoffAfterPreparationFailure(
+                HostMigrationPlan plan, HostMigrationContext context, string failure)
+            {
+                return context.isHandoffRecovery;
+            }
+        }
+
         private sealed class RecordingEndpointProvider : HostMigrationEndpointProvider
         {
             public HostMigrationEndpoint endpoint;
@@ -3005,6 +3120,17 @@ namespace PurrNet.HostMigration.Tests
                 BindingFlags.Instance | BindingFlags.NonPublic);
             Assert.IsNotNull(method, $"Method {methodName} was not found.");
             return method.Invoke(instance, arguments);
+        }
+
+        private static void RaiseNetworkManagerEvent(NetworkManager manager, string eventName,
+            params object[] arguments)
+        {
+            var field = typeof(NetworkManager).GetField(eventName,
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(field, $"NetworkManager event `{eventName}` backing field was not found.");
+            var handler = field.GetValue(manager) as System.Delegate;
+            Assert.IsNotNull(handler, $"Nothing subscribed to NetworkManager.{eventName}.");
+            handler.DynamicInvoke(arguments);
         }
 
         private static void SetNetworkRole(NetworkManager manager, string propertyName, bool value)

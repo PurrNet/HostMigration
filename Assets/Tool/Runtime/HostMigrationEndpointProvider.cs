@@ -308,11 +308,11 @@ namespace PurrNet.HostMigration
 
         /// <summary>
         /// Returns true only for transition failures that can safely re-enter adapter resolution.
-        /// Ordinary recovery remains under the configured deadline; an irreversible COMMIT or
-        /// indeterminate external activation can retain ownership beyond it until safely fenced.
+        /// Retries stay under the configured migration deadline. PurrNet stops both roles after a
+        /// failed promotion or transfer, so a retry starts from a fully disconnected peer.
         /// </summary>
         public virtual bool ShouldRetryAfterTransitionFailure(HostMigrationPlan plan,
-            HostMigrationContext context, HostMigrationTransitionResult transitionResult)
+            HostMigrationContext context, HostMigrationTransitionOutcome transitionResult)
         {
             return false;
         }

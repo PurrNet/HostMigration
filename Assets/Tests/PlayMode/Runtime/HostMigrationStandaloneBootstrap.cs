@@ -129,7 +129,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode
                 _lastMigrationActivityAt = Time.realtimeSinceStartup;
                 Debug.Log($"[HM Process] playerJoined={player}, reconnect={isReconnect}, asServer={asServer}: {DescribeState()}");
             };
-            _networkManager.onHostMigrationPlayerReady += (player, transition) =>
+            _orchestrator.migrationPlayerReady += player =>
                 _lastMigrationActivityAt = Time.realtimeSinceStartup;
             _networkManager.onPlayerLeft += (player, asServer) =>
                 Debug.Log($"[HM Process] playerLeft={player}, asServer={asServer}: {DescribeState()}");
@@ -263,7 +263,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode
 
             var expectedPlayers = Mathf.Max(2, _args.clientCount + 1 - handoffCount);
             return Time.realtimeSinceStartup - _lastMigrationActivityAt >= ClaimSettleSeconds &&
-                   !_networkManager.isHostMigrationRosterPending &&
+                   !_orchestrator.isHostMigrationRosterPending &&
                    _networkManager.isServer &&
                    _networkManager.isClient &&
                    _networkManager.serverState == ConnectionState.Connected &&

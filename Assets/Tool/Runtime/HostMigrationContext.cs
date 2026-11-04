@@ -25,7 +25,8 @@ namespace PurrNet.HostMigration
             PlayerID recoveryExcludedPlayer = default,
             bool hasRecoveryExcludedPlayer = false,
             string sessionId = null,
-            HostMigrationTransportTargetRecord[] transportTargets = null)
+            HostMigrationTransportTargetRecord[] transportTargets = null,
+            uint authoritativeHostTerm = 0)
         {
             this.networkManager = networkManager;
             this.localPlayer = localPlayer;
@@ -43,6 +44,7 @@ namespace PurrNet.HostMigration
             this.recoveryExcludedPlayer = recoveryExcludedPlayer;
             this.hasRecoveryExcludedPlayer = hasRecoveryExcludedPlayer;
             this.sessionId = sessionId ?? string.Empty;
+            this.authoritativeHostTerm = hasAuthoritativeHostPlayer ? authoritativeHostTerm : 0;
             _transportTargets = transportTargets == null || transportTargets.Length == 0
                 ? Array.Empty<HostMigrationTransportTargetRecord>()
                 : (HostMigrationTransportTargetRecord[])transportTargets.Clone();
@@ -97,6 +99,9 @@ namespace PurrNet.HostMigration
         public PlayerID authoritativeHostPlayer { get; }
 
         public bool hasAuthoritativeHostPlayer { get; }
+
+        /// <summary>The current host's migration term, or 0 when no authoritative host is known.</summary>
+        public uint authoritativeHostTerm { get; }
 
         /// <summary>
         /// Stable opaque correlation ID for every adapter call made by one bounded migration.
