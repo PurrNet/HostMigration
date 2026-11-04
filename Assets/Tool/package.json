@@ -1,6 +1,6 @@
 {
   "name": "dev.purrnet.host-migration",
-  "version": "1.0.0-preview.4",
+  "version": "1.0.0-preview.5",
   "displayName": "PurrNet Host Migration",
   "description": "Transport-agnostic host migration orchestration helpers for PurrNet.",
   "author": {

@@ -1,3 +1,10 @@
+# [1.0.0-preview.5](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.4...v1.0.0-preview.5) (2026-11-04)
+
+
+### Bug Fixes
+
+* follow runtime transport swaps, keep reconnecting peers on the promoted roster, stop a leaving peer-route host at commit, and ignore a host's own disconnect ([e938cda](https://github.com/PurrNet/HostMigration/commit/e938cda90c6d2b8ef06d5ebd8be8ea3d1cf81670))
+
 # [1.0.0-preview.4](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.3...v1.0.0-preview.4) (2026-11-04)
 
 
