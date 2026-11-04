@@ -15,6 +15,6 @@
     "host-migration"
   ],
   "dependencies": {
-    "dev.purrnet.purrnet": "1.26.0-beta.5"
+    "dev.purrnet.purrnet": "1.26.0-beta.6"
   }
 }
