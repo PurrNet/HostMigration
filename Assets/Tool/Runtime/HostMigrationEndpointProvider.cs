@@ -209,6 +209,14 @@ namespace PurrNet.HostMigration
 
     public abstract class HostMigrationTransportAdapter : ScriptableObject
     {
+        /// <summary>
+        /// Whether a host that committed a handoff keeps its server running for the rest of the migration window,
+        /// until the replacement has taken over. A relay room closes when its host leaves, so its adapter keeps the
+        /// server until the authorized claim fences it. Adapters whose peers reconnect to the new host's own address
+        /// return false: the old server stops right away instead of serving peers that are leaving it.
+        /// </summary>
+        public virtual bool keepsLeavingHostServerUntilClaimed => true;
+
         public abstract bool CanHandle(HostMigrationContext context);
 
         public abstract bool TryCreatePromotionTarget(HostMigrationContext context,
@@ -474,6 +482,9 @@ namespace PurrNet.HostMigration
     internal sealed class PeerEndpointHostMigrationTransportAdapter : HostMigrationTransportAdapter
     {
         private const string Provider = "peer";
+
+        // Peers reconnect to the new host's own route; nothing needs the old server once COMMIT is out.
+        public override bool keepsLeavingHostServerUntilClaimed => false;
 
         public override bool CanHandle(HostMigrationContext context)
         {

@@ -2067,6 +2067,8 @@ namespace PurrNet.HostMigration
             if (state == ConnectionState.Connected)
             {
                 _hadConnectedClient = true;
+                // The transport is settled once connected; a game may have swapped it since Awake.
+                EnsureTransportAdapter();
                 CaptureSnapshot();
                 return;
             }
@@ -2098,6 +2100,11 @@ namespace PurrNet.HostMigration
                 return;
 
             if (_ignoreClientRequestedDisconnects && wasLocalRequest)
+                return;
+
+            // This peer is the host and its server already stopped (it quit or left the match): its own client
+            // losing the connection is the end of its session, not a host loss it can recover from.
+            if (_hasCurrentHostPlayer && _currentHostPlayer == _cachedLocalPlayer)
                 return;
 
             if (!TryMarkCurrentHostDeparted(out var failure))
@@ -2392,7 +2399,12 @@ namespace PurrNet.HostMigration
                 else RemovePendingHandoffAcknowledgement(player);
             }
 
-            MarkDepartedPlayer(player);
+            // A promotion ends by dropping the connections it inherited from the old session, which reports every
+            // old peer as leaving; they are reconnecting, and PurrNet's roster is waiting for them. The host that
+            // was lost or handed off is already marked departed.
+            bool droppedByPromotion = asServer && _networkManager && _networkManager.isPromotingToServer;
+            if (!droppedByPromotion)
+                MarkDepartedPlayer(player);
             CaptureSnapshot();
             if (asServer)
                 RefreshAndPublishTransportTargetDirectory();
@@ -3211,17 +3223,41 @@ namespace PurrNet.HostMigration
 
         private void EnsureTransportAdapter()
         {
-            if (_transportAdapter || !_networkManager)
+            if (!_networkManager)
+                return;
+
+            // An adapter the game assigned is the game's choice; only the zero-configuration one follows the transport.
+            if (_transportAdapter && _transportAdapter != _runtimeTransportAdapter)
                 return;
 
             var transport = _networkManager.rawTransport ?? _networkManager.currentTransport;
+            Type wanted = null;
             if (transport is PurrTransport)
-                _runtimeTransportAdapter = ScriptableObject.CreateInstance<PurrTransportRelayHostMigrationAdapter>();
+                wanted = typeof(PurrTransportRelayHostMigrationAdapter);
             else if (transport is IHostMigrationPeerEndpointTransport peerTransport &&
                      peerTransport.supportsPeerHostMigration)
-                _runtimeTransportAdapter = ScriptableObject.CreateInstance<PeerEndpointHostMigrationTransportAdapter>();
-            else
+                wanted = typeof(PeerEndpointHostMigrationTransportAdapter);
+
+            if (_runtimeTransportAdapter && _runtimeTransportAdapter.GetType() == wanted)
+            {
+                _transportAdapter = _runtimeTransportAdapter;
                 return;
+            }
+
+            // Games pick their transport at runtime (relay in the editor, Steam or UDP in builds): drop the adapter
+            // made for the previous one.
+            if (_runtimeTransportAdapter)
+            {
+                if (_transportAdapter == _runtimeTransportAdapter)
+                    _transportAdapter = null;
+                DestroyRuntimeTransportAdapter();
+                _runtimeTransportAdapter = null;
+            }
+
+            if (wanted == null)
+                return;
+
+            _runtimeTransportAdapter = (HostMigrationTransportAdapter)ScriptableObject.CreateInstance(wanted);
 
             _runtimeTransportAdapter.hideFlags = HideFlags.HideAndDontSave;
             _transportAdapter = _runtimeTransportAdapter;
@@ -3311,7 +3347,8 @@ namespace PurrNet.HostMigration
             // Give the authorized relay claim the remainder of the migration window to fence the
             // old server. Client stop is retried without prematurely stopping the relay host.
             var nextClientStopAttempt = Time.realtimeSinceStartupAsDouble + 0.25d;
-            while (_networkManager.serverState != ConnectionState.Disconnected &&
+            bool waitForClaim = !_transportAdapter || _transportAdapter.keepsLeavingHostServerUntilClaimed;
+            while (waitForClaim && _networkManager.serverState != ConnectionState.Disconnected &&
                    Time.realtimeSinceStartupAsDouble < claimDeadline)
             {
                 if (Time.realtimeSinceStartupAsDouble >= nextClientStopAttempt)

@@ -749,6 +749,76 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [Test]
+        public void PromotionDroppingInheritedConnectionsDoesNotMarkPeersDeparted()
+        {
+            var rig = OrchestratorRig.Create();
+            var promoting = typeof(NetworkManager).GetProperty(nameof(NetworkManager.isPromotingToServer));
+            try
+            {
+                var transferring = HostMigrationContextFactory.Player(3);
+                var leftForReal = HostMigrationContextFactory.Player(4);
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(2));
+                rig.orchestrator.RecordPlayerJoined(transferring);
+                rig.orchestrator.RecordPlayerJoined(leftForReal);
+
+                // PurrNet's PostPromoteToServer reports every inherited peer as leaving while it is still promoting.
+                promoting.SetValue(rig.networkManager, true);
+                rig.orchestrator.RecordPlayerLeft(transferring, asServer: true);
+                promoting.SetValue(rig.networkManager, false);
+                rig.orchestrator.RecordPlayerLeft(leftForReal, asServer: true);
+
+                Assert.IsFalse((bool)InvokePrivate(rig.orchestrator, "IsDepartedPlayer", transferring),
+                    "a peer the promotion dropped would be confirmed departed while it reconnects");
+                Assert.IsTrue((bool)InvokePrivate(rig.orchestrator, "IsDepartedPlayer", leftForReal));
+            }
+            finally
+            {
+                promoting.SetValue(rig.networkManager, false);
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void AutomaticAdapterFollowsATransportSwappedAfterSetup()
+        {
+            var managerObject = new GameObject("HostMigrationSwappedTransport");
+            var assigned = ScriptableObject.CreateInstance<PeerEndpointHostMigrationTransportAdapter>();
+            try
+            {
+                // CRACKED's scene starts on the relay and its connection code switches to UDP or Steam at runtime.
+                var relay = managerObject.AddComponent<PurrTransport>();
+                var udp = managerObject.AddComponent<UDPTransport>();
+                var manager = managerObject.AddComponent<NetworkManager>();
+                manager.transport = relay;
+                var orchestrator = managerObject.AddComponent<HostMigrationOrchestrator>();
+                orchestrator.networkManager = manager;
+                Assert.IsInstanceOf<PurrTransportRelayHostMigrationAdapter>(orchestrator.transportAdapter);
+
+                // The relay room needs its old host until the claim; a direct route does not.
+                Assert.IsTrue(orchestrator.transportAdapter.keepsLeavingHostServerUntilClaimed);
+
+                manager.transport = udp;
+                orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                Assert.IsInstanceOf<PeerEndpointHostMigrationTransportAdapter>(orchestrator.transportAdapter);
+                Assert.IsFalse(orchestrator.transportAdapter.keepsLeavingHostServerUntilClaimed);
+
+                manager.transport = relay;
+                orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                Assert.IsInstanceOf<PurrTransportRelayHostMigrationAdapter>(orchestrator.transportAdapter);
+
+                // An adapter the game assigned is kept whatever the transport.
+                orchestrator.transportAdapter = assigned;
+                orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                Assert.AreSame(assigned, orchestrator.transportAdapter);
+            }
+            finally
+            {
+                Object.DestroyImmediate(managerObject);
+                Object.DestroyImmediate(assigned);
+            }
+        }
+
+        [Test]
         public void ClientRequestedDisconnectDoesNotStartAutomaticMigration()
         {
             var rig = OrchestratorRig.Create();
@@ -760,6 +830,32 @@ namespace PurrNet.HostMigration.Tests
                     new Connection(1), DisconnectReason.ClientRequest, false);
 
                 Assert.IsFalse(rig.orchestrator.isMigrating);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void HostLosingItsOwnClientAfterItsServerStoppedDoesNotMigrate()
+        {
+            var rig = OrchestratorRig.Create();
+            string failure = null;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.RecordLocalPlayer(host);
+                rig.orchestrator.RecordCurrentHost(host);
+                rig.orchestrator.RecordPlayerJoined(host);
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(2));
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.Timeout, false);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+                Assert.IsNull(failure);
             }
             finally
             {
