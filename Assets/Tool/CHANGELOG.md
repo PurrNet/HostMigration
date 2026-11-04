@@ -1,3 +1,10 @@
+# [1.0.0-preview.3](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.2...v1.0.0-preview.3) (2026-11-04)
+
+
+### Bug Fixes
+
+* build against PurrNet dev and use its host migration, roster, peer route and relay claim APIs ([51a992f](https://github.com/PurrNet/HostMigration/commit/51a992f4920b6eb0cbccf60382b2d7dcf2ebb57a))
+
 # Unreleased
 
 ### Breaking Changes
