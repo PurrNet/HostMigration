@@ -1,3 +1,10 @@
+# [1.0.0-preview.4](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.3...v1.0.0-preview.4) (2026-11-04)
+
+
+### Bug Fixes
+
+* depend on PurrNet 1.26.0-beta.6 ([b3caefd](https://github.com/PurrNet/HostMigration/commit/b3caefdc4a9d4d25235581ba79944571b7847ed0))
+
 # [1.0.0-preview.3](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.2...v1.0.0-preview.3) (2026-11-04)
 
 
