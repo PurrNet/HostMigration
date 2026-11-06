@@ -1,3 +1,10 @@
+# [1.0.0-preview.7](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.6...v1.0.0-preview.7) (2026-11-06)
+
+
+### Features
+
+* warn when cookies live with the connection and add migrationHostReady for a promoted host that is back as host ([a3c4b1d](https://github.com/PurrNet/HostMigration/commit/a3c4b1d08a3c0fb48a98fdc5f31d7230634f656e))
+
 # [1.0.0-preview.6](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.5...v1.0.0-preview.6) (2026-11-06)
 
 
