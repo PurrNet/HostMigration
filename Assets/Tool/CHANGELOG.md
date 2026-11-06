@@ -1,3 +1,10 @@
+# [1.0.0-preview.6](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.5...v1.0.0-preview.6) (2026-11-06)
+
+
+### Bug Fixes
+
+* clear the cached host, term and roster when a new session starts so a former host migrates on a later host loss ([4f713ea](https://github.com/PurrNet/HostMigration/commit/4f713eab26472a2e68b544bcef1d7d43d6024484))
+
 # [1.0.0-preview.5](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.4...v1.0.0-preview.5) (2026-11-04)
 
 
