@@ -106,7 +106,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode
 
             ConfigureTransport();
             SubscribeOrchestrator();
-            StartCoroutine(Run());
+            StartCoroutine(_args.scenario == HostMigrationProcessArgs.ScenarioRejoin ? RunRejoin() : Run());
         }
 
         private void ConfigureTransport()
@@ -225,6 +225,271 @@ namespace PurrNet.HostMigration.Tests.PlayMode
             }
 
             Finish(false, $"Migration timeout: {DescribeState()}");
+        }
+
+        private const string RejoinEndpointFile = "rejoin-endpoint";
+        private const string RejoinedFile = "rejoined";
+        private const string SessionEndedFile = "session1-ended";
+        private const string NewSessionHostingFile = "new-session-hosting";
+        private const float RejoinOfflineGraceSeconds = 1f;
+
+        // Spyboticer's Bug 2 (a former host never migrates on a later host loss). Two peers, P (role host) and
+        // Q (role client).
+        // same-session (the reported steps): P hosts, Q joins, P leaves and Q is promoted, P joins Q's
+        //   promoted session again, Q leaves. P must be promoted.
+        // new-session: P hosts, Q joins, P leaves and Q is promoted (Q is now a former host), Q ends that
+        //   session, P hosts a new lobby, Q joins it, P leaves. Q must be promoted.
+        private IEnumerator RunRejoin()
+        {
+            var isP = _args.role == HostMigrationProcessRole.Host;
+            if (isP)
+            {
+                _networkManager.StartServer();
+                _networkManager.StartClient();
+            }
+            else
+            {
+                _networkManager.StartClient();
+            }
+
+            yield return WaitUntil(() => Connected() && _networkManager.playerCount >= 2 &&
+                                         !_orchestrator.isHostMigrationRosterPending,
+                _args.connectTimeoutSeconds, () => $"Initial connection timeout: {DescribeState()}");
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            WriteReadyFile();
+            Debug.Log($"[HM Rejoin] mode={_args.rejoinMode} phase=session1-ready: {DescribeState()}");
+
+            if (_args.rejoinMode == HostMigrationProcessArgs.RejoinSameSession)
+                yield return isP ? SameSessionFormerHost() : SameSessionPromoted();
+            else
+                yield return isP ? NewSessionHost() : NewSessionFormerHost();
+        }
+
+        // P in same-session: leave, rejoin Q's promoted session, then survive Q leaving.
+        private IEnumerator SameSessionFormerHost()
+        {
+            yield return new WaitForSecondsRealtime(ClaimSettleSeconds);
+            yield return Leave("P-leaves", _args.firstLeave, false);
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            var endpointPath = Path.Combine(_args.coordinationPath, RejoinEndpointFile);
+            yield return WaitUntil(() => File.Exists(endpointPath), _args.migrationTimeoutSeconds,
+                () => $"Q never published its promoted endpoint: {DescribeState()}");
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            var endpoint = File.ReadAllText(endpointPath).Trim().Split(':');
+            yield return JoinAsClient(endpoint[0], ushort.Parse(endpoint[1]), "P-joins-Q");
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            yield return SurviveHostLeaving("Q");
+        }
+
+        // Q in same-session: get promoted, wait for P to rejoin, then leave.
+        private IEnumerator SameSessionPromoted()
+        {
+            yield return WaitForFirstPromotion();
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            WriteCoordinationFile(RejoinEndpointFile,
+                $"{_args.host}:{_transport.serverPort}");
+
+            yield return WaitForRejoinedPeer();
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            yield return Leave("Q-leaves", _args.secondLeave, true);
+        }
+
+        // P in new-session: leave, host a new lobby once Q ended its promoted session, wait for Q, then leave.
+        private IEnumerator NewSessionHost()
+        {
+            yield return new WaitForSecondsRealtime(ClaimSettleSeconds);
+            yield return Leave("P-leaves", _args.firstLeave, false);
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            var endedPath = Path.Combine(_args.coordinationPath, SessionEndedFile);
+            yield return WaitUntil(() => File.Exists(endedPath), _args.migrationTimeoutSeconds,
+                () => $"Q never ended its promoted session: {DescribeState()}");
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            yield return new WaitForSecondsRealtime(RejoinOfflineGraceSeconds);
+            _transport.address = _args.host;
+            _transport.serverPort = _args.port;
+            Debug.Log($"[HM Rejoin] phase=P-hosts-new-session on {_args.host}:{_args.port}: {DescribeState()}");
+            _networkManager.StartServer();
+            _networkManager.StartClient();
+            yield return WaitUntil(() => IsActiveHost(), _args.connectTimeoutSeconds,
+                () => $"P could not host a new session: {DescribeState()}");
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            WriteCoordinationFile(NewSessionHostingFile, DescribeState());
+
+            yield return WaitForRejoinedPeer();
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            yield return Leave("P-leaves-new-session", _args.secondLeave, true);
+        }
+
+        // Q in new-session: get promoted, end that session, join P's new lobby, then survive P leaving.
+        private IEnumerator NewSessionFormerHost()
+        {
+            yield return WaitForFirstPromotion();
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            yield return new WaitForSecondsRealtime(ClaimSettleSeconds);
+            Debug.Log($"[HM Rejoin] phase=Q-ends-promoted-session: {DescribeState()}");
+            _networkManager.StopServer();
+            _networkManager.StopClient();
+            yield return WaitUntil(IsOffline, _args.connectTimeoutSeconds,
+                () => $"Q did not go offline after ending its session: {DescribeState()}");
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            WriteCoordinationFile(SessionEndedFile, DescribeState());
+
+            var hostingPath = Path.Combine(_args.coordinationPath, NewSessionHostingFile);
+            yield return WaitUntil(() => File.Exists(hostingPath), _args.migrationTimeoutSeconds,
+                () => $"P never hosted a new session: {DescribeState()}");
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            yield return JoinAsClient(_args.host, _args.port, "Q-joins-P-new-session");
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            yield return SurviveHostLeaving("P");
+        }
+
+        // Written to a temp file and moved into place so the other process never reads a partial file.
+        private void WriteCoordinationFile(string name, string text)
+        {
+            var path = Path.Combine(_args.coordinationPath, name);
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, text);
+            if (File.Exists(path))
+                File.Delete(path);
+            File.Move(temp, path);
+        }
+
+        private IEnumerator WaitForFirstPromotion()
+        {
+            yield return WaitUntil(() => _promotions > 0 && IsActiveHost() && !_orchestrator.isHostMigrationRosterPending,
+                _args.migrationTimeoutSeconds, () => $"Q was not promoted after P left: {DescribeState()}");
+            Debug.Log($"[HM Rejoin] phase=Q-promoted: {DescribeState()}");
+        }
+
+        private IEnumerator WaitForRejoinedPeer()
+        {
+            var rejoinedPath = Path.Combine(_args.coordinationPath, RejoinedFile);
+            yield return WaitUntil(() => File.Exists(rejoinedPath) && IsActiveHost() &&
+                                         _networkManager.playerCount >= 2 &&
+                                         !_orchestrator.isHostMigrationRosterPending,
+                _args.migrationTimeoutSeconds, () => $"The other peer never joined this session: {DescribeState()}");
+            yield return new WaitForSecondsRealtime(ClaimSettleSeconds);
+        }
+
+        private IEnumerator JoinAsClient(string address, ushort port, string phase)
+        {
+            yield return new WaitForSecondsRealtime(RejoinOfflineGraceSeconds);
+            _transport.address = address;
+            _transport.serverPort = port;
+            Debug.Log($"[HM Rejoin] phase={phase} at {address}:{port}: {DescribeState()}");
+            _networkManager.StartClient();
+
+            yield return WaitUntil(() => _networkManager.isClient &&
+                                         _networkManager.clientState == ConnectionState.Connected &&
+                                         _networkManager.isLocalPlayerReady && _networkManager.playerCount >= 2,
+                _args.connectTimeoutSeconds, () => $"Could not join {address}:{port}: {DescribeState()}");
+            if (!string.IsNullOrWhiteSpace(_failure))
+                yield break;
+
+            Debug.Log($"[HM Rejoin] phase={phase}-joined: {DescribeState()}");
+            WriteCoordinationFile(RejoinedFile, DescribeState());
+        }
+
+        // Leaves the current session. With finish, writes this process's result and exits.
+        private IEnumerator Leave(string phase, string mode, bool finish)
+        {
+            Debug.Log($"[HM Rejoin] phase={phase} ({mode}): {DescribeState()}");
+
+            if (mode == HostMigrationProcessArgs.LeaveKill)
+            {
+                WriteResult(true, $"{phase}: killing the process: {DescribeState()}");
+                System.Diagnostics.Process.GetCurrentProcess().Kill();
+                yield break;
+            }
+
+            if (mode == HostMigrationProcessArgs.LeaveHandoff)
+            {
+                _handoffsStarted++;
+                _orchestrator.BeginHostHandoff();
+            }
+            else
+            {
+                _networkManager.StopServer();
+                _networkManager.StopClient();
+            }
+
+            yield return WaitUntil(IsOffline, _args.connectTimeoutSeconds,
+                () => $"Did not go offline after {phase}: {DescribeState()}");
+
+            if (finish)
+                Finish(string.IsNullOrWhiteSpace(_failure), _failure ?? $"{phase} done: {DescribeState()}");
+        }
+
+        // The peer that was host earlier must be promoted when the current host leaves. The reported bug:
+        // it drops offline with no plan and no migrationFailed.
+        private IEnumerator SurviveHostLeaving(string hostName)
+        {
+            var promotionsBefore = _promotions;
+            var plansBefore = _plansSelected;
+            var startedAt = Time.realtimeSinceStartup;
+            var offlineSince = -1f;
+            var stableSince = -1f;
+            while (Time.realtimeSinceStartup - startedAt < _args.migrationTimeoutSeconds)
+            {
+                if (!string.IsNullOrWhiteSpace(_failure))
+                {
+                    Finish(false, $"Migration failed after {hostName} left: {_failure}");
+                    yield break;
+                }
+
+                if (_promotions > promotionsBefore && IsActiveHost())
+                {
+                    if (stableSince < 0f)
+                        stableSince = Time.realtimeSinceStartup;
+                    if (Time.realtimeSinceStartup - stableSince >= _args.settleSeconds)
+                    {
+                        Finish(true, $"Promoted after {hostName} left: {DescribeState()}");
+                        yield break;
+                    }
+                }
+                else stableSince = -1f;
+
+                if (IsOffline() && !_orchestrator.isMigrating && _plansSelected == plansBefore)
+                {
+                    if (offlineSince < 0f)
+                        offlineSince = Time.realtimeSinceStartup;
+                    if (Time.realtimeSinceStartup - offlineSince >= 5f)
+                    {
+                        Finish(false, $"Dropped without migrating after {hostName} left " +
+                                      $"(no plan, no migrationFailed): {DescribeState()}");
+                        yield break;
+                    }
+                }
+                else offlineSince = -1f;
+
+                yield return null;
+            }
+
+            Finish(false, $"Not promoted after {hostName} left: {DescribeState()}");
+        }
+
+        private bool IsActiveHost()
+        {
+            return _networkManager.isServer &&
+                   _networkManager.isClient &&
+                   _networkManager.serverState == ConnectionState.Connected &&
+                   _networkManager.clientState == ConnectionState.Connected &&
+                   _networkManager.isLocalPlayerReady &&
+                   !_orchestrator.isMigrating;
         }
 
         private bool Connected()
@@ -491,6 +756,17 @@ namespace PurrNet.HostMigration.Tests.PlayMode
 
         private void Finish(bool success, string message)
         {
+            success = WriteResult(success, message);
+
+            if (success)
+                Debug.Log(message);
+            else Debug.LogError(message);
+
+            Application.Quit(success ? 0 : 1);
+        }
+
+        private bool WriteResult(bool success, string message)
+        {
             var result = new HostMigrationProcessResult
             {
                 success = success,
@@ -521,11 +797,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode
                 success = false;
             }
 
-            if (success)
-                Debug.Log(message);
-            else Debug.LogError(message);
-
-            Application.Quit(success ? 0 : 1);
+            return success;
         }
 
         private string DescribeState()

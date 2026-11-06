@@ -2294,6 +2294,131 @@ namespace PurrNet.HostMigration.Tests
             }
         }
 
+        [TestCase(2u, TestName = "FormerHostMigratesWhenRejoinedPromotedHostLeaves")]
+        [TestCase(1u, TestName = "FormerHostMigratesWhenNewSessionReusesItsOldTerm")]
+        public void FormerHostMigratesWhenLaterHostLeaves(uint rejoinedSessionTerm)
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            try
+            {
+                var formerHost = HostMigrationContextFactory.Player(1);
+                var promotedHost = HostMigrationContextFactory.Player(2);
+                var failures = new List<string>();
+                rig.orchestrator.migrationFailed += failures.Add;
+
+                adapter.yieldBeforePromotionPreparation = true;
+                rig.orchestrator.transportAdapter = adapter;
+
+                // A hosts and B joins.
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connecting);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordLocalPlayer(formerHost);
+                rig.orchestrator.RecordPlayerJoined(promotedHost);
+                rig.orchestrator.RecordCurrentHost(formerHost, 1, "session-a");
+
+                // A leaves (B is promoted elsewhere). PurrNet reports the state before the disconnect.
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+                rig.orchestrator.RecordClientDisconnected(new ClientDisconnectInfo(new Connection(1),
+                    DisconnectReason.ClientRequest, true));
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+
+                // A rejoins B's session as a client.
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connecting);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordLocalPlayer(formerHost);
+                rig.orchestrator.RecordPlayerJoined(promotedHost);
+                rig.orchestrator.RecordCurrentHost(promotedHost, rejoinedSessionTerm, "session-b");
+
+                Assert.AreEqual(promotedHost, rig.orchestrator.currentHostPlayer);
+                Assert.AreEqual(rejoinedSessionTerm, rig.orchestrator.currentHostTerm);
+
+                // B leaves: A must migrate instead of treating the loss as its own shutdown.
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.ServerRequest, false);
+
+                CollectionAssert.IsEmpty(failures);
+                Assert.IsTrue(rig.orchestrator.isMigrating);
+                Assert.IsTrue(rig.orchestrator.TryCreatePlan(out var plan));
+                Assert.AreEqual(HostMigrationDecision.PromoteToServer, plan.decision);
+                Assert.AreEqual(formerHost, plan.promotedPlayer);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        // Order seen in the multi-process rejoin scenario when a host stops its server and then its client:
+        // server Disconnected while the client is Connected, then client Disconnected while serverState still
+        // reads Disconnecting.
+        [TestCase(ConnectionState.Disconnecting, false, TestName = "SessionEndsWhenOtherRoleStillReportsDisconnecting")]
+        [TestCase(ConnectionState.Connected, true, TestName = "SessionContinuesWhileOtherRoleIsConnected")]
+        public void SessionBoundaryUsesOtherRoleState(ConnectionState otherRoleState, bool keepsHost)
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var formerHost = HostMigrationContextFactory.Player(2);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordLocalPlayer(formerHost);
+                rig.orchestrator.RecordCurrentHost(formerHost, 2, "session-a");
+
+                rig.orchestrator.RecordSessionBoundary(ConnectionState.Disconnected, ConnectionState.Connected);
+                rig.orchestrator.RecordSessionBoundary(ConnectionState.Disconnected, otherRoleState);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connecting);
+
+                Assert.AreEqual(keepsHost, rig.orchestrator.hasCurrentHostPlayer);
+                if (!keepsHost)
+                {
+                    // A new session at a lower term is accepted instead of being ignored as stale.
+                    var newHost = HostMigrationContextFactory.Player(1);
+                    rig.orchestrator.RecordCurrentHost(newHost, 1, "session-b");
+                    Assert.AreEqual(newHost, rig.orchestrator.currentHostPlayer);
+                    Assert.AreEqual(1u, rig.orchestrator.currentHostTerm);
+                }
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void ReconnectDuringMigrationKeepsSessionState()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            try
+            {
+                var deadHost = HostMigrationContextFactory.Player(1);
+                var localPlayer = HostMigrationContextFactory.Player(5);
+
+                adapter.yieldBeforePromotionPreparation = true;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordPlayerJoined(deadHost);
+                rig.orchestrator.RecordCurrentHost(deadHost, 4, "session-a");
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.ServerRequest, false);
+                Assert.IsTrue(rig.orchestrator.isMigrating);
+
+                // The migration's own reconnect is part of the same session.
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connecting);
+
+                Assert.IsTrue(rig.orchestrator.hasCurrentHostPlayer);
+                Assert.AreEqual(deadHost, rig.orchestrator.currentHostPlayer);
+                Assert.AreEqual(4u, rig.orchestrator.currentHostTerm);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
         [Test]
         public void DepartedPlayerCanRejoinAndBecomeEligibleAgain()
         {

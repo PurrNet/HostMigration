@@ -10,7 +10,19 @@ namespace PurrNet.HostMigration.Tests.PlayMode
         public const string ScenarioHandoff = "handoff";
         public const string ScenarioLostHost = "lost-host";
 
+        // A former host must migrate on a later host loss (see HostMigrationStandaloneBootstrap.RunRejoin).
+        // Runs with one client.
+        public const string ScenarioRejoin = "rejoin";
+        public const string RejoinSameSession = "same-session";
+        public const string RejoinNewSession = "new-session";
+        public const string LeaveHandoff = "handoff";
+        public const string LeaveStop = "stop";
+        public const string LeaveKill = "kill";
+
         public string scenario = ScenarioHandoff;
+        public string firstLeave = LeaveHandoff;
+        public string secondLeave = LeaveHandoff;
+        public string rejoinMode = RejoinSameSession;
         public HostMigrationProcessRole role;
         public int clientIndex = -1;
         public int clientCount = 2;
@@ -58,6 +70,15 @@ namespace PurrNet.HostMigration.Tests.PlayMode
             if (TryGetArgument("-hm-scenario", out var scenario))
                 args.scenario = scenario;
 
+            if (TryGetArgument("-hm-firstLeave", out var firstLeave))
+                args.firstLeave = firstLeave;
+
+            if (TryGetArgument("-hm-secondLeave", out var secondLeave))
+                args.secondLeave = secondLeave;
+
+            if (TryGetArgument("-hm-rejoinMode", out var rejoinMode))
+                args.rejoinMode = rejoinMode;
+
             if (TryGetArgument("-hm-host", out var host))
                 args.host = host;
 
@@ -82,10 +103,35 @@ namespace PurrNet.HostMigration.Tests.PlayMode
                 return false;
             }
 
-            if (args.scenario != ScenarioHandoff && args.scenario != ScenarioLostHost)
+            if (args.scenario != ScenarioHandoff && args.scenario != ScenarioLostHost &&
+                args.scenario != ScenarioRejoin)
             {
-                failure = $"-hm-scenario must be '{ScenarioHandoff}' or '{ScenarioLostHost}'.";
+                failure = $"-hm-scenario must be '{ScenarioHandoff}', '{ScenarioLostHost}' or '{ScenarioRejoin}'.";
                 return false;
+            }
+
+            if (args.scenario == ScenarioRejoin)
+            {
+                if (args.rejoinMode != RejoinSameSession && args.rejoinMode != RejoinNewSession)
+                {
+                    failure = $"-hm-rejoinMode must be '{RejoinSameSession}' or '{RejoinNewSession}'.";
+                    return false;
+                }
+
+                if (args.firstLeave != LeaveHandoff && args.firstLeave != LeaveStop)
+                {
+                    failure = $"-hm-firstLeave must be '{LeaveHandoff}' or '{LeaveStop}'.";
+                    return false;
+                }
+
+                if (args.secondLeave != LeaveHandoff && args.secondLeave != LeaveStop &&
+                    args.secondLeave != LeaveKill)
+                {
+                    failure = $"-hm-secondLeave must be '{LeaveHandoff}', '{LeaveStop}' or '{LeaveKill}'.";
+                    return false;
+                }
+
+                return true;
             }
 
             if (args.maxHandoffs < 0 || args.scenario == ScenarioHandoff && args.maxHandoffs < 1)

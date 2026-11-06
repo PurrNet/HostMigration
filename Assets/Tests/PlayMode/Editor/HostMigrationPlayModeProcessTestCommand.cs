@@ -31,7 +31,11 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                               Path.GetFullPath("Build/hostmigration-playmode-process");
             var scenario = GetArgument("-hostMigrationProcessScenario") ??
                            HostMigrationProcessArgs.ScenarioHandoff;
-            var clientCount = GetIntArgument("-hostMigrationProcessClientCount", DefaultClientCount);
+            var rejoinScenario = scenario == HostMigrationProcessArgs.ScenarioRejoin;
+            var clientCount = rejoinScenario ? 1 : GetIntArgument("-hostMigrationProcessClientCount", DefaultClientCount);
+            var firstLeave = GetArgument("-hostMigrationProcessFirstLeave") ?? HostMigrationProcessArgs.LeaveHandoff;
+            var secondLeave = GetArgument("-hostMigrationProcessSecondLeave") ?? HostMigrationProcessArgs.LeaveHandoff;
+            var rejoinMode = GetArgument("-hostMigrationProcessRejoinMode") ?? HostMigrationProcessArgs.RejoinSameSession;
             var handoffs = HasArgument("-hostMigrationProcessHandoffs")
                 ? GetIntArgument("-hostMigrationProcessHandoffs", DefaultHandoffs)
                 : scenario == HostMigrationProcessArgs.ScenarioLostHost ? 0 : DefaultHandoffs;
@@ -59,9 +63,15 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                     clientCount,
                     handoffs,
                     scenario,
-                    timeoutSeconds);
+                    timeoutSeconds,
+                    firstLeave,
+                    secondLeave,
+                    rejoinMode);
 
-                ValidateResults(resultFiles, coordinationPath, handoffs, clientCount, scenario);
+                if (rejoinScenario)
+                    ValidateRejoinResults(resultFiles, firstLeave, secondLeave, rejoinMode);
+                else
+                    ValidateResults(resultFiles, coordinationPath, handoffs, clientCount, scenario);
                 ValidateProcessLogs(resultsRoot);
                 UnityEngine.Debug.Log($"Host migration process PlayMode harness passed. Results: {resultsRoot}");
                 EditorApplication.Exit(0);
@@ -182,7 +192,8 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
         }
 
         private static List<string> LaunchAndWait(string playerPath, string resultsRoot, string coordinationPath,
-            ushort port, int clientCount, int handoffs, string scenario, int timeoutSeconds)
+            ushort port, int clientCount, int handoffs, string scenario, int timeoutSeconds,
+            string firstLeave, string secondLeave, string rejoinMode)
         {
             var processes = new List<Process>();
             var resultFiles = new List<string>();
@@ -196,7 +207,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                     resultFiles.Add(hostResult);
 
                 processes.Add(StartProcess(playerPath, resultsRoot, "host", -1, hostResult,
-                    coordinationPath, port, clientCount, handoffs, scenario, timeoutSeconds));
+                    coordinationPath, port, clientCount, handoffs, scenario, timeoutSeconds, firstLeave, secondLeave, rejoinMode));
                 System.Threading.Thread.Sleep(500);
 
                 for (int i = 0; i < clientCount; i++)
@@ -204,7 +215,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                     var result = Path.Combine(resultsRoot, $"client-{i}.json");
                     resultFiles.Add(result);
                     processes.Add(StartProcess(playerPath, resultsRoot, "client", i, result,
-                        coordinationPath, port, clientCount, handoffs, scenario, timeoutSeconds));
+                        coordinationPath, port, clientCount, handoffs, scenario, timeoutSeconds, firstLeave, secondLeave, rejoinMode));
                 }
 
                 var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
@@ -251,6 +262,13 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                     if (lostHostScenario && hostKilled && i == 0)
                         continue;
 
+                    // In the rejoin scenario the second leaver kills its own process: Q (client 0) in
+                    // same-session, P (host) in new-session.
+                    var killedIndex = rejoinMode == HostMigrationProcessArgs.RejoinNewSession ? 0 : 1;
+                    if (scenario == HostMigrationProcessArgs.ScenarioRejoin &&
+                        secondLeave == HostMigrationProcessArgs.LeaveKill && i == killedIndex)
+                        continue;
+
                     if (processes[i].ExitCode != 0)
                         throw new InvalidOperationException(
                             $"Process {i} exited with code {processes[i].ExitCode}. Logs: {resultsRoot}");
@@ -267,7 +285,8 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
 
         private static Process StartProcess(string playerPath, string resultsRoot, string role, int clientIndex,
             string resultPath, string coordinationPath, ushort port, int clientCount, int handoffs,
-            string scenario, int timeoutSeconds)
+            string scenario, int timeoutSeconds, string firstLeave, string secondLeave,
+            string rejoinMode)
         {
             var name = clientIndex < 0 ? role : $"{role}-{clientIndex}";
             var logPath = Path.Combine(resultsRoot, $"{name}.log");
@@ -275,7 +294,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
             var processConnectTimeout = Math.Max(10, Math.Min(60, timeoutSeconds / 2));
             var args =
                 $"-batchmode -nographics -logFile \"{logPath}\" " +
-                $"-hm-scenario {scenario} " +
+                $"-hm-scenario {scenario} -hm-firstLeave {firstLeave} -hm-secondLeave {secondLeave} -hm-rejoinMode {rejoinMode} " +
                 $"-hm-role {role} -hm-clientIndex {clientIndex} -hm-clientCount {clientCount} " +
                 $"-hm-maxHandoffs {handoffs} -hm-port {port} -hm-host 127.0.0.1 " +
                 $"-hm-connectTimeout {processConnectTimeout} -hm-migrationTimeout {processMigrationTimeout} -hm-settleSeconds 1 " +
@@ -396,6 +415,43 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
 
             if (finalHosts != 1)
                 throw new InvalidOperationException($"Expected one final active host, observed {finalHosts}.");
+        }
+
+        private static void ValidateRejoinResults(List<string> resultFiles, string firstLeave, string secondLeave,
+            string rejoinMode)
+        {
+            // resultFiles[0] is P (first host), resultFiles[1] is Q (promoted when P left).
+            var p = ReadResult(resultFiles[0]);
+            var q = ReadResult(resultFiles[1]);
+            var newSession = rejoinMode == HostMigrationProcessArgs.RejoinNewSession;
+            var survivor = newSession ? q : p;
+            var survivorName = newSession ? "Q" : "P";
+
+            if (!p.success)
+                throw new InvalidOperationException($"P failed: {p.message}");
+            if (!q.success)
+                throw new InvalidOperationException($"Q failed: {q.message}");
+            if (q.promotions < 1)
+                throw new InvalidOperationException($"Q was never promoted after P left ({firstLeave}).");
+
+            var expectedSurvivorPromotions = newSession ? 2 : 1;
+            if (survivor.promotions < expectedSurvivorPromotions || !(survivor.isServer && survivor.isClient))
+                throw new InvalidOperationException(
+                    $"{survivorName} (a former host) was not promoted when the later host left ({secondLeave}): " +
+                    survivor.message);
+
+            UnityEngine.Debug.Log($"Rejoin scenario {rejoinMode} ({firstLeave}/{secondLeave}): " +
+                                  $"P plans={p.plansSelected} promotions={p.promotions}; " +
+                                  $"Q plans={q.plansSelected} promotions={q.promotions}.");
+        }
+
+        private static HostMigrationProcessResult ReadResult(string path)
+        {
+            if (!File.Exists(path))
+                throw new FileNotFoundException($"Missing process result file: {path}");
+
+            return JsonUtility.FromJson<HostMigrationProcessResult>(File.ReadAllText(path)) ??
+                   throw new InvalidOperationException($"Unreadable process result file: {path}");
         }
 
         private static void ValidateProcessLogs(string resultsRoot)

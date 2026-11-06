@@ -85,6 +85,7 @@ namespace PurrNet.HostMigration
         private string _migrationAttemptId;
         private bool _requiresAuthoritativeCompletion;
         private bool _isOutgoingHostHandoff;
+        private bool _sessionEnded;
         internal Func<HostMigrationHandoffRequest, bool> handoffAcknowledgementSenderOverride;
         internal Action<HostMigrationHandoffAbort> handoffAbortSenderOverride;
         internal Func<PlayerID, HostMigrationHandoffRequest, bool> handoffPeerSenderOverride;
@@ -611,6 +612,11 @@ namespace PurrNet.HostMigration
         internal void RecordClientConnectionState(ConnectionState state)
         {
             OnClientConnectionState(state);
+        }
+
+        internal void RecordSessionBoundary(ConnectionState state, ConnectionState otherRoleState)
+        {
+            TrackSessionBoundary(state, otherRoleState);
         }
 
         internal void RecordTransportDisconnected(Connection conn, DisconnectReason reason, bool asServer)
@@ -2063,6 +2069,7 @@ namespace PurrNet.HostMigration
         private void OnClientConnectionState(ConnectionState state)
         {
             _lastObservedClientState = state;
+            TrackSessionBoundary(state, _networkManager ? _networkManager.serverState : ConnectionState.Disconnected);
 
             if (state == ConnectionState.Connected)
             {
@@ -2080,6 +2087,8 @@ namespace PurrNet.HostMigration
 
         private void OnServerConnectionState(ConnectionState state)
         {
+            TrackSessionBoundary(state, _networkManager ? _networkManager.clientState : ConnectionState.Disconnected);
+
             if (state == ConnectionState.Connected)
             {
                 _refreshedTransportTargetDirectoryForServerRole = false;
@@ -2089,6 +2098,53 @@ namespace PurrNet.HostMigration
             {
                 _refreshedTransportTargetDirectoryForServerRole = false;
             }
+        }
+
+        // Host, term, session id and roster belong to one session. When both roles went offline and a role starts
+        // again outside a migration, this peer is joining or hosting a new session: the cached host from the old
+        // one would otherwise make a former host treat a later host loss as its own shutdown, and an old term
+        // would reject the new session's host state.
+        private void TrackSessionBoundary(ConnectionState state, ConnectionState otherRoleState)
+        {
+            // PurrNet can still report the other role as Disconnecting here (stopping server then client raises
+            // client Disconnected while serverState reads Disconnecting), so count that as offline too.
+            if (state == ConnectionState.Disconnected)
+            {
+                if (otherRoleState == ConnectionState.Disconnected || otherRoleState == ConnectionState.Disconnecting)
+                    _sessionEnded = true;
+                return;
+            }
+
+            if (state != ConnectionState.Connecting && state != ConnectionState.Connected)
+                return;
+
+            if (!_sessionEnded)
+                return;
+
+            _sessionEnded = false;
+
+            if (isMigrating || _preservedClientStateForHostMigration || _requiresAuthoritativeCompletion ||
+                _hasHandoffRequest || _hasPendingHandoffAcknowledgementRequest ||
+                (_networkManager && _networkManager.isPromotingToServer))
+                return;
+
+            ResetSessionState();
+        }
+
+        private void ResetSessionState()
+        {
+            _currentHostPlayer = default;
+            _hasCurrentHostPlayer = false;
+            _currentHostTerm = 0;
+            _currentSessionId = null;
+            _cachedLocalPlayer = default;
+            _hasLocalPlayer = false;
+            _hadConnectedClient = false;
+            _wasHost = false;
+            _cachedPlayers.Clear();
+            _departedPlayers.Clear();
+            _transportTargetDirectory.Clear();
+            ClearRecoveryExcludedPlayer();
         }
 
         private void TryStartAutomaticDisconnectMigration(bool wasLocalRequest)
