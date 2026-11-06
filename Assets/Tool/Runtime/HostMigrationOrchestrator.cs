@@ -93,6 +93,10 @@ namespace PurrNet.HostMigration
         internal Func<PlayerID, string> handoffCandidateSceneReadinessFailureOverride;
         internal Action<HostMigrationTransportTargetSnapshot> transportTargetDirectoryBroadcastOverride;
         internal Action<PlayerID, HostMigrationTransportTargetSnapshot> transportTargetDirectorySenderOverride;
+        internal Func<bool> isLocalHostOverride;
+        internal Func<bool> migratesAsHostOverride;
+        private HostMigrationPlan _pendingHostReadyPlan;
+        private NetworkManager _cookieScopeWarnedFor;
 
         public event Action<HostMigrationPlan> planSelected;
         public event Action<HostMigrationPlan> beforePromote;
@@ -107,6 +111,16 @@ namespace PurrNet.HostMigration
 
         /// <summary>On a promoted host: every player from the old session returned or departed.</summary>
         public event Action migrationRosterCompleted;
+
+        /// <summary>
+        /// On a promoted host: this peer is fully back as host (<c>NetworkManager.isHost</c> is true and the local
+        /// player has its PlayerID again). <see cref="migrationCompleted"/> fires once the promoted server is
+        /// listening; with Migrate As Host the local client reconnects and logs in after that, so host-only state
+        /// (UI, host checks, anything that reads <c>localPlayer</c>) should wait for this.
+        /// Raised right after <see cref="migrationCompleted"/> when the client is already back. Not raised when
+        /// the promoted peer runs as a server only.
+        /// </summary>
+        public event Action<HostMigrationPlan> migrationHostReady;
         public event Action<string> migrationFailed;
         public event Action<string> migrationAborted;
 
@@ -417,6 +431,8 @@ namespace PurrNet.HostMigration
                 return false;
 
             _migrationActive = true;
+            _pendingHostReadyPlan = null;
+            WarnIfCookieScopeDropsPlayerIds();
             _migrationAttemptId = Guid.NewGuid().ToString("N");
             _requiresAuthoritativeCompletion = false;
             var routine = StartCoroutine(RunMigration(skipDelay));
@@ -487,6 +503,7 @@ namespace PurrNet.HostMigration
             if (hasPlan)
                 lastPlan = plan;
             _migrationActive = true;
+            _pendingHostReadyPlan = null;
             _requiresAuthoritativeCompletion = false;
             _isOutgoingHostHandoff = true;
             Coroutine routine;
@@ -1976,7 +1993,24 @@ namespace PurrNet.HostMigration
             _boundNetworkManager.Subscribe<HostMigrationTransportTargetSnapshot>(
                 RecordTransportTargetSnapshot, false);
 
+            WarnIfCookieScopeDropsPlayerIds();
             CaptureSnapshot();
+        }
+
+        // Promotion and transfer stop the connection; with LiveWithConnection cookies every migrated player then
+        // comes back with a new PlayerID, which looks like a late joiner while its old ID times out on the roster.
+        private void WarnIfCookieScopeDropsPlayerIds()
+        {
+            if (!_networkManager || _cookieScopeWarnedFor == _networkManager ||
+                _networkManager.cookieScope != CookieScope.LiveWithConnection)
+                return;
+
+            _cookieScopeWarnedFor = _networkManager;
+            Debug.LogWarning(
+                $"[HostMigration] NetworkManager '{_networkManager.name}' uses Cookie Scope LiveWithConnection. " +
+                "Host migration reconnects every player, so each one comes back with a new PlayerID and its old " +
+                "ID waits on the roster until it times out. Use LiveWithProcess or StorePersistently to keep " +
+                "PlayerIDs across a migration.", this);
         }
 
         private void UnbindNetworkManager()
@@ -2077,11 +2111,14 @@ namespace PurrNet.HostMigration
                 // The transport is settled once connected; a game may have swapped it since Awake.
                 EnsureTransportAdapter();
                 CaptureSnapshot();
+                RaiseHostReadyIfBack();
                 return;
             }
 
             if (state != ConnectionState.Disconnected)
                 return;
+
+            _pendingHostReadyPlan = null;
 
         }
 
@@ -2097,6 +2134,7 @@ namespace PurrNet.HostMigration
             else if (state == ConnectionState.Disconnected)
             {
                 _refreshedTransportTargetDirectoryForServerRole = false;
+                _pendingHostReadyPlan = null;
             }
         }
 
@@ -2476,6 +2514,7 @@ namespace PurrNet.HostMigration
             CaptureSnapshot();
             if (_networkManager && _networkManager.isServer)
                 RefreshAndPublishTransportTargetDirectory();
+            RaiseHostReadyIfBack();
         }
 
         private void CaptureSnapshot()
@@ -3588,10 +3627,60 @@ namespace PurrNet.HostMigration
             _migrationActive = false;
             _migrationRoutine = null;
 
-            if (migrationCompleted == null)
+            RaisePlanNotification(migrationCompleted, plan);
+            TrackPromotedHostReady(plan);
+        }
+
+        // With Migrate As Host, PurrNet starts the promoted peer's client after the server listens, so isHost is
+        // still false when migrationCompleted fires. Report the moment the local client is back and logged in:
+        // the client transport reaches Connected (isHost true) before the login gives it a PlayerID.
+        internal void TrackPromotedHostReady(HostMigrationPlan plan)
+        {
+            _pendingHostReadyPlan = null;
+            if (plan == null || !plan.shouldPromote)
                 return;
 
-            foreach (Action<HostMigrationPlan> callback in migrationCompleted.GetInvocationList())
+            if (IsLocalHostReady())
+            {
+                RaisePlanNotification(migrationHostReady, plan);
+                return;
+            }
+
+            if (MigratesAsHost())
+                _pendingHostReadyPlan = plan;
+        }
+
+        private void RaiseHostReadyIfBack()
+        {
+            if (_pendingHostReadyPlan == null || !IsLocalHostReady())
+                return;
+
+            var plan = _pendingHostReadyPlan;
+            _pendingHostReadyPlan = null;
+            RaisePlanNotification(migrationHostReady, plan);
+        }
+
+        private bool IsLocalHostReady()
+        {
+            if (isLocalHostOverride != null)
+                return isLocalHostOverride();
+            return _networkManager && _networkManager.isHost && _networkManager.isLocalPlayerReady;
+        }
+
+        private bool MigratesAsHost()
+        {
+            if (migratesAsHostOverride != null)
+                return migratesAsHostOverride();
+            return _networkManager && _networkManager.networkRules &&
+                   _networkManager.networkRules.ShouldMigrateAsHost();
+        }
+
+        private void RaisePlanNotification(Action<HostMigrationPlan> handlers, HostMigrationPlan plan)
+        {
+            if (handlers == null)
+                return;
+
+            foreach (Action<HostMigrationPlan> callback in handlers.GetInvocationList())
             {
                 try
                 {

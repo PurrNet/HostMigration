@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Sockets;
 using PurrNet.HostMigration;
 using PurrNet.HostMigration.Tests.PlayMode;
+using PurrNet.Modules;
 using PurrNet.Transports;
 using UnityEditor;
 using UnityEditor.Build.Reporting;
@@ -24,6 +25,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
         private const int DefaultClientCount = 3;
         private const int DefaultHandoffs = 2;
         private const int DefaultTimeoutSeconds = 120;
+        private const string CookieScopeWarning = "uses Cookie Scope LiveWithConnection";
 
         public static void Run()
         {
@@ -40,6 +42,10 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                 ? GetIntArgument("-hostMigrationProcessHandoffs", DefaultHandoffs)
                 : scenario == HostMigrationProcessArgs.ScenarioLostHost ? 0 : DefaultHandoffs;
             var timeoutSeconds = GetIntArgument("-hostMigrationProcessTimeout", DefaultTimeoutSeconds);
+            var cookieScopeText = GetArgument("-hostMigrationProcessCookieScope");
+            var cookieScope = CookieScope.LiveWithProcess;
+            if (cookieScopeText != null && !Enum.TryParse(cookieScopeText, out cookieScope))
+                throw new ArgumentException($"Unknown -hostMigrationProcessCookieScope '{cookieScopeText}'.");
 
             try
             {
@@ -48,7 +54,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
 
                 Directory.CreateDirectory(resultsRoot);
 
-                CreateHarnessScene();
+                CreateHarnessScene(cookieScope);
                 var playerPath = BuildHarnessPlayer(resultsRoot);
                 var port = ReservePortRange(clientCount + 1);
                 var coordinationPath = Path.Combine(resultsRoot, "coordination");
@@ -72,7 +78,8 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                     ValidateRejoinResults(resultFiles, firstLeave, secondLeave, rejoinMode);
                 else
                     ValidateResults(resultFiles, coordinationPath, handoffs, clientCount, scenario);
-                ValidateProcessLogs(resultsRoot);
+                ValidateHostReady(resultFiles);
+                ValidateProcessLogs(resultsRoot, cookieScope == CookieScope.LiveWithConnection);
                 UnityEngine.Debug.Log($"Host migration process PlayMode harness passed. Results: {resultsRoot}");
                 EditorApplication.Exit(0);
             }
@@ -83,7 +90,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
             }
         }
 
-        private static void CreateHarnessScene()
+        private static void CreateHarnessScene(CookieScope cookieScope)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(ScenePath) ?? ".");
 
@@ -94,6 +101,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
             networkManager.transport = transport;
             networkManager.startServerFlags = StartFlags.None;
             networkManager.startClientFlags = StartFlags.None;
+            networkManager.cookieScope = cookieScope;
 
             var networkRulesPath = AssetDatabase.GUIDToAssetPath(HostMigrationRulesGuid);
             var networkRules = LoadRequiredAsset<NetworkRules>(networkRulesPath);
@@ -445,6 +453,29 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                                   $"Q plans={q.plansSelected} promotions={q.promotions}.");
         }
 
+        // The harness rules migrate as host, so every promotion must raise migrationHostReady exactly once, only
+        // after the promoted peer is host again with its local PlayerID, and never for a transfer.
+        private static void ValidateHostReady(List<string> resultFiles)
+        {
+            for (int i = 0; i < resultFiles.Count; i++)
+            {
+                var result = ReadResult(resultFiles[i]);
+                var name = Path.GetFileNameWithoutExtension(resultFiles[i]);
+                if (result.hostReady != result.promotions)
+                    throw new InvalidOperationException(
+                        $"{name}: migrationHostReady raised {result.hostReady} times for {result.promotions} promotions " +
+                        $"(transfers={result.transfers}, completed={result.migrationsCompleted}).");
+                if (result.hostReadyWhileNotHost != 0)
+                    throw new InvalidOperationException(
+                        $"{name}: migrationHostReady raised {result.hostReadyWhileNotHost} times before the peer was " +
+                        "host with a local PlayerID.");
+
+                UnityEngine.Debug.Log($"HostReady {name}: promotions={result.promotions}, transfers={result.transfers}, " +
+                                      $"completed={result.migrationsCompleted}, hostReady={result.hostReady}, " +
+                                      $"promotedCompletedBeforeHost={result.promotedCompletedBeforeHost}.");
+            }
+        }
+
         private static HostMigrationProcessResult ReadResult(string path)
         {
             if (!File.Exists(path))
@@ -454,21 +485,38 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                    throw new InvalidOperationException($"Unreadable process result file: {path}");
         }
 
-        private static void ValidateProcessLogs(string resultsRoot)
+        // With LiveWithConnection cookies each process must log the cookie-scope warning exactly once (and no
+        // other warning); with any other scope it must never appear.
+        private static void ValidateProcessLogs(string resultsRoot, bool expectCookieWarning)
         {
             var logFiles = Directory.GetFiles(resultsRoot, "*.log", SearchOption.TopDirectoryOnly);
             for (int i = 0; i < logFiles.Length; i++)
             {
                 var lines = File.ReadAllLines(logFiles[i]);
+                var cookieWarnings = 0;
                 for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
                 {
                     var line = lines[lineIndex];
+                    if (line.IndexOf(CookieScopeWarning, StringComparison.Ordinal) >= 0)
+                    {
+                        cookieWarnings++;
+                        if (expectCookieWarning)
+                            continue;
+                    }
+
                     if (!IsDisallowedProcessLogLine(line))
                         continue;
 
                     throw new InvalidOperationException(
                         $"Process log contains a warning/error in {logFiles[i]}:{lineIndex + 1}: {line}");
                 }
+
+                var expected = expectCookieWarning ? 1 : 0;
+                if (cookieWarnings != expected)
+                    throw new InvalidOperationException(
+                        $"Expected {expected} cookie-scope warning(s) in {logFiles[i]}, found {cookieWarnings}.");
+                if (expectCookieWarning)
+                    UnityEngine.Debug.Log($"Cookie-scope warning logged once in {Path.GetFileName(logFiles[i])}.");
             }
         }
 

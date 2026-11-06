@@ -20,6 +20,10 @@ namespace PurrNet.HostMigration.Tests.PlayMode
         private int _promotions;
         private int _transfers;
         private int _handoffsStarted;
+        private int _migrationsCompleted;
+        private int _promotedCompletedBeforeHost;
+        private int _hostReady;
+        private int _hostReadyWhileNotHost;
         private bool _claimedHandoff;
         private bool _successMarked;
         private float _lastMigrationActivityAt;
@@ -147,6 +151,23 @@ namespace PurrNet.HostMigration.Tests.PlayMode
             {
                 _transfers++;
                 Debug.Log($"[HM Process] transfer {_transfers}: promoted={plan.promotedPlayer}, target={plan.target}, {DescribeState()}");
+            };
+            _orchestrator.migrationCompleted += plan =>
+            {
+                _migrationsCompleted++;
+                if (plan.shouldPromote && !_networkManager.isHost)
+                    _promotedCompletedBeforeHost++;
+                Debug.Log($"[HM Process] completed {_migrationsCompleted}: decision={plan.decision}, " +
+                          $"isHost={_networkManager.isHost}, {DescribeState()}");
+            };
+            _orchestrator.migrationHostReady += plan =>
+            {
+                _hostReady++;
+                // "Fully back as host": isHost and a local PlayerID, so localPlayer is usable.
+                if (!_networkManager.isHost || !_networkManager.isLocalPlayerReady)
+                    _hostReadyWhileNotHost++;
+                Debug.Log($"[HM Process] hostReady {_hostReady}: decision={plan.decision}, promoted={plan.promotedPlayer}, " +
+                          $"isHost={_networkManager.isHost}, {DescribeState()}");
             };
             _orchestrator.migrationFailed += reason =>
             {
@@ -783,6 +804,10 @@ namespace PurrNet.HostMigration.Tests.PlayMode
                 promotions = _promotions,
                 transfers = _transfers,
                 handoffsStarted = _handoffsStarted,
+                migrationsCompleted = _migrationsCompleted,
+                promotedCompletedBeforeHost = _promotedCompletedBeforeHost,
+                hostReady = _hostReady,
+                hostReadyWhileNotHost = _hostReadyWhileNotHost,
                 message = message
             };
 

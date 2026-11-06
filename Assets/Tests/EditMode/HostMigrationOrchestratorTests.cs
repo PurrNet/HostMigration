@@ -11,6 +11,187 @@ namespace PurrNet.HostMigration.Tests
     public sealed class HostMigrationOrchestratorTests
     {
         [Test]
+        public void WarnsOnceWhenCookiesLiveWithConnection()
+        {
+            var gameObject = new GameObject("HostMigrationCookieScope");
+            try
+            {
+                var manager = gameObject.AddComponent<NetworkManager>();
+                manager.cookieScope = PurrNet.Modules.CookieScope.LiveWithConnection;
+
+                LogAssert.Expect(LogType.Warning,
+                    new System.Text.RegularExpressions.Regex("Cookie Scope LiveWithConnection.*new PlayerID"));
+                HostMigrationOrchestrator.EnsureConfigured(manager);
+                HostMigrationOrchestrator.EnsureConfigured(manager);
+
+                LogAssert.NoUnexpectedReceived();
+            }
+            finally
+            {
+                Object.DestroyImmediate(gameObject);
+            }
+        }
+
+        [Test]
+        public void NoCookieWarningWhenPlayerIdsSurviveTheConnection()
+        {
+            var gameObject = new GameObject("HostMigrationCookieScope");
+            try
+            {
+                var manager = gameObject.AddComponent<NetworkManager>();
+                manager.cookieScope = PurrNet.Modules.CookieScope.LiveWithProcess;
+                HostMigrationOrchestrator.EnsureConfigured(manager);
+
+                LogAssert.NoUnexpectedReceived();
+            }
+            finally
+            {
+                Object.DestroyImmediate(gameObject);
+            }
+        }
+
+        [Test]
+        public void HostReadyWaitsForPromotedHostClient()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var events = new List<string>();
+                var isHost = false;
+                rig.orchestrator.isLocalHostOverride = () => isHost;
+                rig.orchestrator.migratesAsHostOverride = () => true;
+                rig.orchestrator.migrationCompleted += _ => events.Add("completed");
+                rig.orchestrator.migrationHostReady += _ => events.Add("hostReady");
+                var plan = PromotionPlan();
+
+                // Server listening, local client not back yet: only migrationCompleted.
+                CompleteMigration(rig, plan);
+                CollectionAssert.AreEqual(new[] { "completed" }, events);
+
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connecting);
+                CollectionAssert.AreEqual(new[] { "completed" }, events);
+
+                isHost = true;
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                CollectionAssert.AreEqual(new[] { "completed", "hostReady" }, events);
+
+                // Only once per migration.
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                CollectionAssert.AreEqual(new[] { "completed", "hostReady" }, events);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        // Seen in the multi-process harness: the promoted peer's client reaches Connected (isHost true) before its
+        // login returns a PlayerID. migrationHostReady waits for the PlayerID.
+        [Test]
+        public void HostReadyWaitsForLocalPlayerId()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var events = new List<string>();
+                var isHost = false;
+                var hasLocalPlayer = false;
+                rig.orchestrator.isLocalHostOverride = () => isHost && hasLocalPlayer;
+                rig.orchestrator.migratesAsHostOverride = () => true;
+                rig.orchestrator.migrationCompleted += _ => events.Add("completed");
+                rig.orchestrator.migrationHostReady += _ => events.Add("hostReady");
+
+                CompleteMigration(rig, PromotionPlan());
+
+                isHost = true;
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                CollectionAssert.AreEqual(new[] { "completed" }, events);
+
+                hasLocalPlayer = true;
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(2));
+                CollectionAssert.AreEqual(new[] { "completed", "hostReady" }, events);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void HostReadyFollowsCompletedWhenClientIsAlreadyBack()
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var events = new List<string>();
+                HostMigrationPlan readyPlan = null;
+                rig.orchestrator.isLocalHostOverride = () => true;
+                rig.orchestrator.migratesAsHostOverride = () => true;
+                rig.orchestrator.migrationCompleted += _ => events.Add("completed");
+                rig.orchestrator.migrationHostReady += p =>
+                {
+                    events.Add("hostReady");
+                    readyPlan = p;
+                };
+                var plan = PromotionPlan();
+
+                CompleteMigration(rig, plan);
+
+                CollectionAssert.AreEqual(new[] { "completed", "hostReady" }, events);
+                Assert.AreSame(plan, readyPlan);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        [TestCase(false, HostMigrationDecision.PromoteToServer, false, TestName = "HostReadyNotRaisedForServerOnlyPromotion")]
+        [TestCase(true, HostMigrationDecision.TransferToServer, false, TestName = "HostReadyNotRaisedAfterTransfer")]
+        [TestCase(true, HostMigrationDecision.PromoteToServer, true, TestName = "HostReadyDroppedWhenClientFailsToReturn")]
+        public void HostReadyNotRaised(bool migratesAsHost, HostMigrationDecision decision, bool clientDropsFirst)
+        {
+            var rig = OrchestratorRig.Create();
+            try
+            {
+                var hostReady = 0;
+                var isHost = false;
+                rig.orchestrator.isLocalHostOverride = () => isHost;
+                rig.orchestrator.migratesAsHostOverride = () => migratesAsHost;
+                rig.orchestrator.migrationHostReady += _ => hostReady++;
+
+                CompleteMigration(rig, PromotionPlan(decision));
+                if (clientDropsFirst)
+                    rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+
+                // A later, unrelated client start on this peer is not the promotion coming back.
+                isHost = true;
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+
+                Assert.AreEqual(0, hostReady);
+            }
+            finally
+            {
+                rig.Destroy();
+            }
+        }
+
+        private static HostMigrationPlan PromotionPlan(
+            HostMigrationDecision decision = HostMigrationDecision.PromoteToServer)
+        {
+            var local = HostMigrationContextFactory.Player(2);
+            return new HostMigrationPlan(decision, local, local, default(HostMigrationTarget), null, "test");
+        }
+
+        private static void CompleteMigration(OrchestratorRig rig, HostMigrationPlan plan)
+        {
+            var finish = typeof(HostMigrationOrchestrator).GetMethod("FinishMigrationSuccess",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(finish);
+            finish.Invoke(rig.orchestrator, new object[] { plan });
+        }
+
+        [Test]
         public void TryCreatePlanIgnoresDepartedHostLocalPlayer()
         {
             var rig = OrchestratorRig.Create();

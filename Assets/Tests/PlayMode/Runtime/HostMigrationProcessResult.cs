@@ -19,6 +19,10 @@ namespace PurrNet.HostMigration.Tests.PlayMode
         public int promotions;
         public int transfers;
         public int handoffsStarted;
+        public int migrationsCompleted;
+        public int promotedCompletedBeforeHost;
+        public int hostReady;
+        public int hostReadyWhileNotHost;
         public string message;
     }
 }
