@@ -2432,6 +2432,11 @@ namespace PurrNet.HostMigration
                 return;
             }
 
+            // The server kicked this client: the host is still there, so this is the end of its session, not a
+            // host loss. Taking over would host a second session next to the one that is still running.
+            if (info.wasKicked)
+                return;
+
             TryStartAutomaticDisconnectMigration(wasLocalRequest);
         }
 

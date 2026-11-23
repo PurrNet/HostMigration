@@ -110,7 +110,8 @@ namespace PurrNet.HostMigration.Tests.PlayMode
 
             ConfigureTransport();
             SubscribeOrchestrator();
-            StartCoroutine(_args.scenario == HostMigrationProcessArgs.ScenarioRejoin ? RunRejoin() : Run());
+            StartCoroutine(_args.scenario == HostMigrationProcessArgs.ScenarioRejoin ? RunRejoin() :
+                _args.scenario == HostMigrationProcessArgs.ScenarioKick ? RunKick() : Run());
         }
 
         private void ConfigureTransport()
@@ -246,6 +247,158 @@ namespace PurrNet.HostMigration.Tests.PlayMode
             }
 
             Finish(false, $"Migration timeout: {DescribeState()}");
+        }
+
+        private const string KickDoneFile = "kick-done";
+        private const float KickSettleSeconds = 3f;
+        private bool _clientDisconnected;
+        private ClientDisconnectInfo _clientDisconnectInfo;
+
+        // The host kicks client 0. Client 0 must be told it was kicked and must not migrate; the host and the other
+        // clients must carry on in the same session with nobody migrating.
+        private IEnumerator RunKick()
+        {
+            _networkManager.onClientDisconnected += info =>
+            {
+                _clientDisconnected = true;
+                _clientDisconnectInfo = info;
+                Debug.Log($"[HM Kick] clientDisconnected reason={info.reason}, local={info.wasLocalRequest}, " +
+                          $"kicked={info.wasKicked}: {DescribeState()}");
+            };
+
+            if (_args.role == HostMigrationProcessRole.Host)
+            {
+                _networkManager.StartServer();
+                _networkManager.StartClient();
+            }
+            else
+            {
+                _networkManager.StartClient();
+            }
+
+            yield return WaitUntil(Connected, _args.connectTimeoutSeconds,
+                () => $"Connection timeout: {DescribeState()}");
+            if (!string.IsNullOrWhiteSpace(_failure))
+            {
+                Finish(false, _failure);
+                yield break;
+            }
+
+            WriteReadyFile();
+
+            if (_args.role == HostMigrationProcessRole.Host)
+                yield return KickAsHost();
+            else if (_args.clientIndex == 0)
+                yield return BeKicked();
+            else
+                yield return WatchKick();
+        }
+
+        private IEnumerator KickAsHost()
+        {
+            yield return WaitUntil(() => AllClientsReady() && _networkManager.playerCount >= _args.clientCount + 1,
+                _args.connectTimeoutSeconds, () => $"Not every client joined: {DescribeState()}");
+            if (!string.IsNullOrWhiteSpace(_failure))
+            {
+                Finish(false, _failure);
+                yield break;
+            }
+
+            var kicked = ReadClientPlayer(0);
+            if (!kicked.HasValue)
+            {
+                Finish(false, $"Could not read client 0's PlayerID: {DescribeState()}");
+                yield break;
+            }
+
+            Debug.Log($"[HM Kick] kicking {kicked.Value}: {DescribeState()}");
+            _networkManager.playerModule.KickPlayer(kicked.Value);
+
+            yield return new WaitForSecondsRealtime(KickSettleSeconds);
+
+            if (!IsActiveHost() || _networkManager.playerCount != _args.clientCount || _plansSelected != 0)
+            {
+                Finish(false, $"The host did not carry on after the kick: {DescribeState()}");
+                yield break;
+            }
+
+            WriteCoordinationFile(KickDoneFile, DescribeState());
+            Finish(true, $"Kicked {kicked.Value} and kept hosting: {DescribeState()}");
+        }
+
+        private IEnumerator BeKicked()
+        {
+            yield return WaitUntil(() => _clientDisconnected, _args.migrationTimeoutSeconds,
+                () => $"Never disconnected by the kick: {DescribeState()}");
+            if (!string.IsNullOrWhiteSpace(_failure))
+            {
+                Finish(false, _failure);
+                yield break;
+            }
+
+            if (!_clientDisconnectInfo.wasKicked || _clientDisconnectInfo.wasLocalRequest)
+            {
+                Finish(false, $"The disconnect was not reported as a kick (local={_clientDisconnectInfo.wasLocalRequest}, " +
+                              $"kicked={_clientDisconnectInfo.wasKicked}): {DescribeState()}");
+                yield break;
+            }
+
+            yield return new WaitForSecondsRealtime(KickSettleSeconds);
+
+            if (_plansSelected != 0 || _promotions != 0 || _orchestrator.isMigrating || !IsOffline())
+            {
+                Finish(false, $"The kicked client tried to migrate: {DescribeState()}");
+                yield break;
+            }
+
+            Finish(true, $"Kicked: left without migrating: {DescribeState()}");
+        }
+
+        private IEnumerator WatchKick()
+        {
+            var donePath = Path.Combine(_args.coordinationPath, KickDoneFile);
+            yield return WaitUntil(() => File.Exists(donePath), _args.migrationTimeoutSeconds,
+                () => $"The host never finished the kick: {DescribeState()}");
+            if (!string.IsNullOrWhiteSpace(_failure))
+            {
+                Finish(false, _failure);
+                yield break;
+            }
+
+            if (_clientDisconnected || !Connected() || _plansSelected != 0 ||
+                _networkManager.playerCount != _args.clientCount)
+            {
+                Finish(false, $"Another client's kick disturbed this one: {DescribeState()}");
+                yield break;
+            }
+
+            Finish(true, $"Stayed in the session through another client's kick: {DescribeState()}");
+        }
+
+        private bool AllClientsReady()
+        {
+            for (int i = 0; i < _args.clientCount; i++)
+            {
+                if (!File.Exists(Path.Combine(_args.coordinationPath, $"ready-client-{i}")))
+                    return false;
+            }
+
+            return true;
+        }
+
+        private PlayerID? ReadClientPlayer(int clientIndex)
+        {
+            var path = Path.Combine(_args.coordinationPath, $"player-client-{clientIndex}");
+            if (!File.Exists(path) || !ulong.TryParse(File.ReadAllText(path).Trim(), out var id))
+                return null;
+
+            for (int i = 0; i < _networkManager.players.Count; i++)
+            {
+                if (_networkManager.players[i].id.value == id)
+                    return _networkManager.players[i];
+            }
+
+            return null;
         }
 
         private const string RejoinEndpointFile = "rejoin-endpoint";
@@ -684,6 +837,9 @@ namespace PurrNet.HostMigration.Tests.PlayMode
         {
             try
             {
+                if (_args.role == HostMigrationProcessRole.Client && _networkManager.isLocalPlayerReady)
+                    File.WriteAllText(Path.Combine(_args.coordinationPath, $"player-client-{_args.clientIndex}"),
+                        _networkManager.localPlayer.id.value.ToString());
                 File.WriteAllText(Path.Combine(_args.coordinationPath, ReadyFileName()), DescribeState());
             }
             catch (Exception e)

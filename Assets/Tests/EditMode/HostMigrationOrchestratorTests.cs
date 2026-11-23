@@ -832,6 +832,33 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [Test]
+        public void KickedClientDoesNotStartMigration()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            try
+            {
+                adapter.yieldBeforePromotionPreparation = true;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.SeedDisconnectSnapshot();
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Disconnected);
+
+                RaiseNetworkManagerEvent(rig.networkManager, "onClientDisconnected",
+                    new ClientDisconnectInfo(new Connection(1), DisconnectReason.ServerRequest, false, true));
+                Assert.IsFalse(rig.orchestrator.isMigrating, "a kick is not a host loss");
+
+                RaiseNetworkManagerEvent(rig.networkManager, "onClientDisconnected",
+                    new ClientDisconnectInfo(new Connection(1), DisconnectReason.ServerRequest, false, false));
+                Assert.IsTrue(rig.orchestrator.isMigrating, "the same disconnect without a kick still migrates");
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [Test]
         public void PromotedHostRosterIsForwardedFromNetworkManager()
         {
             var rig = OrchestratorRig.Create();

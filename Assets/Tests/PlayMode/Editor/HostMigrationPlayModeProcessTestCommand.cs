@@ -34,6 +34,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
             var scenario = GetArgument("-hostMigrationProcessScenario") ??
                            HostMigrationProcessArgs.ScenarioHandoff;
             var rejoinScenario = scenario == HostMigrationProcessArgs.ScenarioRejoin;
+            var kickScenario = scenario == HostMigrationProcessArgs.ScenarioKick;
             var clientCount = rejoinScenario ? 1 : GetIntArgument("-hostMigrationProcessClientCount", DefaultClientCount);
             var firstLeave = GetArgument("-hostMigrationProcessFirstLeave") ?? HostMigrationProcessArgs.LeaveHandoff;
             var secondLeave = GetArgument("-hostMigrationProcessSecondLeave") ?? HostMigrationProcessArgs.LeaveHandoff;
@@ -76,6 +77,8 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
 
                 if (rejoinScenario)
                     ValidateRejoinResults(resultFiles, firstLeave, secondLeave, rejoinMode);
+                else if (kickScenario)
+                    ValidateKickResults(resultFiles);
                 else
                     ValidateResults(resultFiles, coordinationPath, handoffs, clientCount, scenario);
                 ValidateHostReady(resultFiles);
@@ -423,6 +426,25 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
 
             if (finalHosts != 1)
                 throw new InvalidOperationException($"Expected one final active host, observed {finalHosts}.");
+        }
+
+        // Every process passed its own checks; nobody migrated and the host is the only host.
+        private static void ValidateKickResults(List<string> resultFiles)
+        {
+            for (int i = 0; i < resultFiles.Count; i++)
+            {
+                var result = ReadResult(resultFiles[i]);
+                var name = Path.GetFileNameWithoutExtension(resultFiles[i]);
+                if (!result.success)
+                    throw new InvalidOperationException($"{name} failed: {result.message}");
+                if (result.plansSelected != 0 || result.promotions != 0 || result.transfers != 0)
+                    throw new InvalidOperationException($"{name} migrated after a kick: {result.message}");
+                UnityEngine.Debug.Log($"Kick scenario {name}: {result.message}");
+            }
+
+            var host = ReadResult(resultFiles[0]);
+            if (!(host.isServer && host.isClient))
+                throw new InvalidOperationException($"The host stopped hosting: {host.message}");
         }
 
         private static void ValidateRejoinResults(List<string> resultFiles, string firstLeave, string secondLeave,
