@@ -1,3 +1,10 @@
+# [1.0.0-preview.10](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.9...v1.0.0-preview.10) (2026-12-17)
+
+
+### Bug Fixes
+
+* migrations recover when the elected player, the plan or the relay claim turns out wrong ([87b72ae](https://github.com/PurrNet/HostMigration/commit/87b72aee2b647862e245eaec16fd54c59527f82d))
+
 # [1.0.0-preview.9](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.8...v1.0.0-preview.9) (2026-12-17)
 
 
