@@ -89,7 +89,7 @@
 
 ### Bug Fixes
 
-* valentin is an idiot ([7caf679](https://github.com/PurrNet/HostMigration/commit/7caf679774717b4a29bac1d120d2943ac839aa47))
+* add a README ([7caf679](https://github.com/PurrNet/HostMigration/commit/7caf679774717b4a29bac1d120d2943ac839aa47))
 
 # 1.0.0-preview.1 (2026-06-20)
 
