@@ -31,6 +31,7 @@ orchestrator.BeginHostHandoff();
 
 - The new host can only keep what it already had. Anything hidden from that player is lost.
 - Kicked players don't migrate.
+- **Share Player Cookies With Peers** lets a cheater take over another player's identity. Only use it where you trust the players.
 
 See the [full guide](Assets/Tool/README.md) for events, custom host selection and other transports.
 

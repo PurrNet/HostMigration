@@ -30,6 +30,7 @@ PurrNet settings that matter:
 - `NetworkRules > Host Migration Rules > Share Player Cookies With Peers`: the host includes reconnect cookies in
   the player snapshots, so the promoted host recognises returning players and their `PlayerID`s survive the move.
   Without it, players reconnect as new players.
+  It also lets a modified client take over another player's identity, so only use it where you trust the players.
 
 ## What happens during a migration
 
