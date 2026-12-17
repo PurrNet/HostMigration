@@ -7,9 +7,7 @@ player becomes the new host, gives a transport adapter a chance to prepare the r
 The package does not replicate game state. What survives a migration is what PurrNet and your packages keep on the
 promoted peer.
 
-This package requires PurrNet `1.27.0-beta.5` or newer (before it, a second handoff over the relay fails): it uses `onClientDisconnected`, `ClientDisconnectInfo.wasKicked`,
-`keepClientStateOnFailedHostMigration`, the promoted-host roster, `IHostMigrationPeerEndpointTransport` and
-`PurrTransport.ClaimHostMigrationAsync`.
+Needs PurrNet `1.27.0-beta.5` or newer.
 
 ## Basic setup
 
@@ -212,6 +210,7 @@ way and giving up would strand them.
 - `planSelected`: after adapter preparation resolves the player and term.
 - `beforePromote` / `beforeTransfer`: after preparation succeeds, right before PurrNet is called.
 - `migrationCompleted`: after promotion or transfer succeeds, or on a leaving host once it has fully stopped.
+- `migrationHostReady`: the new host's own player is back. Wait for this before using `isHost` or `localPlayer`.
 - `migrationPlayerReady`, `migrationPlayerDeparted`, `migrationRosterCompleted`: the promoted host's roster (see
   above).
 - `migrationFailed`: with the reason when a migration ends unsuccessfully.
