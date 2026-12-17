@@ -158,6 +158,13 @@ namespace PurrNet.HostMigration.Tests.PlayMode
             {
                 _promotions++;
                 Debug.Log($"[HM Process] promote {_promotions}: promoted={plan.promotedPlayer}, {DescribeState()}");
+
+                var died = Path.Combine(_args.coordinationPath, HostMigrationProcessArgs.ElectedDiedFile);
+                if (_args.killElected && !File.Exists(died))
+                {
+                    File.WriteAllText(died, _args.clientIndex.ToString());
+                    System.Diagnostics.Process.GetCurrentProcess().Kill();
+                }
             };
             _orchestrator.beforeTransfer += plan =>
             {
@@ -781,7 +788,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode
         private int ExpectedActivePlayerCount()
         {
             if (_args.scenario == HostMigrationProcessArgs.ScenarioLostHost)
-                return Mathf.Max(1, _args.clientCount);
+                return Mathf.Max(1, _args.killElected ? _args.clientCount - 1 : _args.clientCount);
 
             var completedHandoffs = Mathf.Min(ReadHandoffCount(), _args.maxHandoffs);
             return Mathf.Max(1, _args.clientCount + 1 - completedHandoffs);
@@ -796,8 +803,15 @@ namespace PurrNet.HostMigration.Tests.PlayMode
                 !File.Exists(Path.Combine(_args.coordinationPath, "success-host")))
                 return false;
 
+            var died = Path.Combine(_args.coordinationPath, HostMigrationProcessArgs.ElectedDiedFile);
+            if (_args.killElected && !File.Exists(died))
+                return false;
+
             for (int i = 0; i < _args.clientCount; i++)
             {
+                if (_args.killElected && File.ReadAllText(died) == i.ToString())
+                    continue;
+
                 if (!File.Exists(Path.Combine(_args.coordinationPath, $"success-client-{i}")))
                     return false;
             }

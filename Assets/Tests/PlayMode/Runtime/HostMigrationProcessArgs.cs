@@ -27,6 +27,11 @@ namespace PurrNet.HostMigration.Tests.PlayMode
         public const string LeaveStop = "stop";
         public const string LeaveKill = "kill";
 
+        // Holds the index of the client that killed itself, see killElected.
+        public const string ElectedDiedFile = "elected-died";
+
+        // Lost host only: the first elected player dies as well, right after it claimed the room.
+        public bool killElected;
         public string scenario = ScenarioHandoff;
         public string firstLeave = LeaveHandoff;
         public string secondLeave = LeaveHandoff;
@@ -77,6 +82,8 @@ namespace PurrNet.HostMigration.Tests.PlayMode
 
             if (TryGetArgument("-hm-scenario", out var scenario))
                 args.scenario = scenario;
+
+            args.killElected = Array.IndexOf(Environment.GetCommandLineArgs(), "-hm-killElected") >= 0;
 
             if (TryGetArgument("-hm-firstLeave", out var firstLeave))
                 args.firstLeave = firstLeave;

@@ -279,9 +279,17 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                 if (timedOut)
                     throw new TimeoutException($"Process harness timed out after {timeoutSeconds}s. Logs: {resultsRoot}");
 
+                var electedDied = Path.Combine(coordinationPath, HostMigrationProcessArgs.ElectedDiedFile);
+                var diedClient = File.Exists(electedDied) ? int.Parse(File.ReadAllText(electedDied)) : -1;
+                if (diedClient >= 0)
+                    resultFiles.Remove(Path.Combine(resultsRoot, $"client-{diedClient}.json"));
+
                 for (int i = 0; i < processes.Count; i++)
                 {
                     if (lostHostScenario && hostKilled && i == 0)
+                        continue;
+
+                    if (diedClient >= 0 && i == diedClient + 1)
                         continue;
 
                     // In the rejoin scenario the second leaver kills its own process: Q (client 0) in
@@ -320,7 +328,8 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                 $"-hm-role {role} -hm-clientIndex {clientIndex} -hm-clientCount {clientCount} " +
                 $"-hm-maxHandoffs {handoffs} -hm-port {port} -hm-host 127.0.0.1 " +
                 $"-hm-connectTimeout {processConnectTimeout} -hm-migrationTimeout {processMigrationTimeout} -hm-settleSeconds 1 " +
-                $"-hm-coordination \"{coordinationPath}\" -hm-results \"{resultPath}\"";
+                $"-hm-coordination \"{coordinationPath}\" -hm-results \"{resultPath}\"" +
+                (HasArgument("-hostMigrationProcessKillElected") ? " -hm-killElected" : "");
 
             return Process.Start(new ProcessStartInfo
             {
