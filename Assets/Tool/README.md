@@ -7,7 +7,7 @@ player becomes the new host, gives a transport adapter a chance to prepare the r
 The package does not replicate game state. What survives a migration is what PurrNet and your packages keep on the
 promoted peer.
 
-This package requires PurrNet `dev` after `1.26.0-beta.5` (the next PurrNet beta): it uses `onClientDisconnected`,
+This package requires PurrNet `1.26.0` or newer: it uses `onClientDisconnected`, `ClientDisconnectInfo.wasKicked`,
 `keepClientStateOnFailedHostMigration`, the promoted-host roster, `IHostMigrationPeerEndpointTransport` and
 `PurrTransport.ClaimHostMigrationAsync`.
 
@@ -196,7 +196,8 @@ Implement `HostMigrationTransportAdapter` when the transport needs more work:
 Automatic migration starts on a client-only peer when `NetworkManager.onClientDisconnected` reports a lost
 connection, after it had been connected with a cached local player and a known host. When
 `ClientDisconnectInfo.wasLocalRequest` is true (`StopClient`, or the stops PurrNet's own promotion and transfer
-make) and `Ignore Client Requested Disconnects` is enabled, nothing happens. Otherwise, after
+make) and `Ignore Client Requested Disconnects` is enabled, nothing happens. Nothing happens either when
+`ClientDisconnectInfo.wasKicked` is true: the host is still there, so a kick ends the session. Otherwise, after
 `Migration Delay Seconds`, the orchestrator builds a plan and attempts the migration.
 
 Migration can still fail if the local player or host state was not received before the disconnect, no replacement

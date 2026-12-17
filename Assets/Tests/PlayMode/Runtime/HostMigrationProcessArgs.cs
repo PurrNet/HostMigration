@@ -13,6 +13,10 @@ namespace PurrNet.HostMigration.Tests.PlayMode
         // A former host must migrate on a later host loss (see HostMigrationStandaloneBootstrap.RunRejoin).
         // Runs with one client.
         public const string ScenarioRejoin = "rejoin";
+
+        // The host kicks client 0: it must leave without migrating while the host and the other clients carry on
+        // (see HostMigrationStandaloneBootstrap.RunKick). Needs at least two clients.
+        public const string ScenarioKick = "kick";
         public const string RejoinSameSession = "same-session";
         public const string RejoinNewSession = "new-session";
         public const string LeaveHandoff = "handoff";
@@ -104,9 +108,16 @@ namespace PurrNet.HostMigration.Tests.PlayMode
             }
 
             if (args.scenario != ScenarioHandoff && args.scenario != ScenarioLostHost &&
-                args.scenario != ScenarioRejoin)
+                args.scenario != ScenarioRejoin && args.scenario != ScenarioKick)
             {
-                failure = $"-hm-scenario must be '{ScenarioHandoff}', '{ScenarioLostHost}' or '{ScenarioRejoin}'.";
+                failure = $"-hm-scenario must be '{ScenarioHandoff}', '{ScenarioLostHost}', '{ScenarioRejoin}' " +
+                          $"or '{ScenarioKick}'.";
+                return false;
+            }
+
+            if (args.scenario == ScenarioKick && args.clientCount < 2)
+            {
+                failure = "-hm-clientCount must be at least 2 for the kick scenario.";
                 return false;
             }
 
