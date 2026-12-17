@@ -1,3 +1,10 @@
+# [1.0.0-preview.9](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.8...v1.0.0-preview.9) (2026-12-17)
+
+
+### Bug Fixes
+
+* require PurrNet 1.27.0-beta.5, where a second handoff over the relay works ([1d031a1](https://github.com/PurrNet/HostMigration/commit/1d031a1c63615464b661cb0e0866107a7a912513))
+
 # [1.0.0-preview.8](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.7...v1.0.0-preview.8) (2026-12-17)
 
 
