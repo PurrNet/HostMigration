@@ -116,6 +116,13 @@ namespace PurrNet.HostMigration.Tests.PlayMode
 
         private void ConfigureTransport()
         {
+            if (_networkManager.transport is PurrTransport relay)
+            {
+                relay.roomName = File.ReadAllText(Path.Combine(_args.coordinationPath,
+                    HostMigrationProcessArgs.RelayRoomFile)).Trim();
+                return;
+            }
+
             _transport.serverPort = _args.port;
             _transport.address = _args.host;
             _transport.maxConnections = Mathf.Max(_transport.maxConnections, _args.clientCount + 8);
@@ -126,7 +133,11 @@ namespace PurrNet.HostMigration.Tests.PlayMode
             _networkManager.onClientConnectionState += state =>
                 Debug.Log($"[HM Process] clientState={state}: {DescribeState()}");
             _networkManager.onServerConnectionState += state =>
+            {
                 Debug.Log($"[HM Process] serverState={state}: {DescribeState()}");
+                if (_args.role == HostMigrationProcessRole.Host && state == ConnectionState.Connected)
+                    WriteCoordinationFile(HostMigrationProcessArgs.HostListeningFile, DescribeState());
+            };
             _networkManager.onLocalPlayerReceivedID += player =>
                 Debug.Log($"[HM Process] localPlayer={player}: {DescribeState()}");
             _networkManager.onPlayerJoined += (player, isReconnect, asServer) =>

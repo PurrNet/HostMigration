@@ -20,6 +20,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
     {
         private const string ScenePath = "Assets/Tests/PlayMode/Generated/HostMigrationProcessHarness.unity";
         private const string AdapterAssetPath = "Assets/Tests/PlayMode/Generated/HostMigrationProcessTransportAdapter.asset";
+        private const string RelayAdapterAssetPath = "Assets/Tests/PlayMode/Generated/HostMigrationProcessRelayAdapter.asset";
         private const string HostMigrationRulesGuid = "b3cc9b883bf37db4c95ae5b62c48ffc7";
         private const string NetworkPrefabsPath = "Assets/Prefabs/NetworkPrefabs.asset";
         private const int DefaultClientCount = 3;
@@ -34,6 +35,12 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
             var scenario = GetArgument("-hostMigrationProcessScenario") ??
                            HostMigrationProcessArgs.ScenarioHandoff;
             var rejoinScenario = scenario == HostMigrationProcessArgs.ScenarioRejoin;
+            var transportName = GetArgument("-hostMigrationProcessTransport") ?? HostMigrationProcessArgs.TransportUdp;
+            var useRelay = transportName == HostMigrationProcessArgs.TransportRelay;
+            if (!useRelay && transportName != HostMigrationProcessArgs.TransportUdp)
+                throw new ArgumentException($"Unknown -hostMigrationProcessTransport '{transportName}'.");
+            if (useRelay && rejoinScenario)
+                throw new ArgumentException("The rejoin scenario moves between UDP addresses and can't run over the relay.");
             var kickScenario = scenario == HostMigrationProcessArgs.ScenarioKick;
             var clientCount = rejoinScenario ? 1 : GetIntArgument("-hostMigrationProcessClientCount", DefaultClientCount);
             var firstLeave = GetArgument("-hostMigrationProcessFirstLeave") ?? HostMigrationProcessArgs.LeaveHandoff;
@@ -55,12 +62,14 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
 
                 Directory.CreateDirectory(resultsRoot);
 
-                CreateHarnessScene(cookieScope);
+                CreateHarnessScene(cookieScope, useRelay);
                 var playerPath = BuildHarnessPlayer(resultsRoot);
                 var port = ReservePortRange(clientCount + 1);
                 var coordinationPath = Path.Combine(resultsRoot, "coordination");
                 Directory.CreateDirectory(coordinationPath);
                 File.WriteAllText(Path.Combine(coordinationPath, "handoff-count.txt"), "0");
+                File.WriteAllText(Path.Combine(coordinationPath, HostMigrationProcessArgs.RelayRoomFile),
+                    $"hm-harness-{Guid.NewGuid():N}");
 
                 var resultFiles = LaunchAndWait(
                     playerPath,
@@ -93,7 +102,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
             }
         }
 
-        private static void CreateHarnessScene(CookieScope cookieScope)
+        private static void CreateHarnessScene(CookieScope cookieScope, bool useRelay)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(ScenePath) ?? ".");
 
@@ -101,7 +110,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
             var gameObject = new GameObject("HostMigrationProcessHarness");
             var networkManager = gameObject.AddComponent<NetworkManager>();
             var transport = gameObject.AddComponent<UDPTransport>();
-            networkManager.transport = transport;
+            networkManager.transport = useRelay ? gameObject.AddComponent<PurrTransport>() : transport;
             networkManager.startServerFlags = StartFlags.None;
             networkManager.startClientFlags = StartFlags.None;
             networkManager.cookieScope = cookieScope;
@@ -114,12 +123,14 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
 
             var orchestrator = gameObject.AddComponent<HostMigrationOrchestrator>();
             var bootstrap = gameObject.AddComponent<HostMigrationStandaloneBootstrap>();
-            var adapter = GetOrCreateAdapterAsset();
+            HostMigrationTransportAdapter adapter = useRelay
+                ? GetOrCreateAsset<PurrTransportRelayHostMigrationAdapter>(RelayAdapterAssetPath)
+                : GetOrCreateAsset<HostMigrationProcessTransportAdapter>(AdapterAssetPath);
 
             orchestrator.networkManager = networkManager;
             orchestrator.transportAdapter = adapter;
             orchestrator.migrationDelaySeconds = 0.1f;
-            orchestrator.hostHandoffTimeoutSeconds = 2f;
+            orchestrator.hostHandoffTimeoutSeconds = useRelay ? 15f : 2f;
             bootstrap.Configure(networkManager, transport, orchestrator);
 
             EditorSceneManager.SaveScene(scene, ScenePath);
@@ -138,17 +149,17 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
             return asset;
         }
 
-        private static HostMigrationProcessTransportAdapter GetOrCreateAdapterAsset()
+        private static T GetOrCreateAsset<T>(string path) where T : ScriptableObject
         {
-            var adapter = AssetDatabase.LoadAssetAtPath<HostMigrationProcessTransportAdapter>(AdapterAssetPath);
-            if (adapter)
-                return adapter;
+            var asset = AssetDatabase.LoadAssetAtPath<T>(path);
+            if (asset)
+                return asset;
 
-            Directory.CreateDirectory(Path.GetDirectoryName(AdapterAssetPath) ?? ".");
-            adapter = ScriptableObject.CreateInstance<HostMigrationProcessTransportAdapter>();
-            AssetDatabase.CreateAsset(adapter, AdapterAssetPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(path) ?? ".");
+            asset = ScriptableObject.CreateInstance<T>();
+            AssetDatabase.CreateAsset(asset, path);
             AssetDatabase.SaveAssets();
-            return adapter;
+            return asset;
         }
 
         private static string BuildHarnessPlayer(string resultsRoot)
@@ -219,7 +230,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
 
                 processes.Add(StartProcess(playerPath, resultsRoot, "host", -1, hostResult,
                     coordinationPath, port, clientCount, handoffs, scenario, timeoutSeconds, firstLeave, secondLeave, rejoinMode));
-                System.Threading.Thread.Sleep(500);
+                WaitForHostListening(coordinationPath, processes[0]);
 
                 for (int i = 0; i < clientCount; i++)
                 {
@@ -318,6 +329,21 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                 UseShellExecute = false,
                 CreateNoWindow = true
             });
+        }
+
+        // A client that joins a relay room before the host has opened it is refused.
+        private static void WaitForHostListening(string coordinationPath, Process host)
+        {
+            var path = Path.Combine(coordinationPath, HostMigrationProcessArgs.HostListeningFile);
+            var deadline = DateTime.UtcNow.AddSeconds(60);
+            while (!File.Exists(path))
+            {
+                if (host.HasExited)
+                    throw new InvalidOperationException("The host process exited before it was listening.");
+                if (DateTime.UtcNow > deadline)
+                    throw new TimeoutException("Timed out waiting for the host process to listen.");
+                System.Threading.Thread.Sleep(100);
+            }
         }
 
         private static void WaitForReadyFiles(string coordinationPath, List<Process> processes,

@@ -3608,7 +3608,10 @@ namespace PurrNet.HostMigration.Tests
             public static OrchestratorRig Create()
             {
                 var gameObject = new GameObject("HostMigrationOrchestratorTests");
+                // A new NetworkManager picks its own default transport; these tests need one without relay routing.
+                var transport = gameObject.AddComponent<UDPTransport>();
                 var networkManager = gameObject.AddComponent<NetworkManager>();
+                networkManager.transport = transport;
                 var orchestrator = gameObject.AddComponent<HostMigrationOrchestrator>();
                 var rig = new OrchestratorRig(gameObject, networkManager, orchestrator)
                 {

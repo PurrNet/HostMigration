@@ -17,6 +17,10 @@ namespace PurrNet.HostMigration.Tests.PlayMode
         // The host kicks client 0: it must leave without migrating while the host and the other clients carry on
         // (see HostMigrationStandaloneBootstrap.RunKick). Needs at least two clients.
         public const string ScenarioKick = "kick";
+        public const string TransportUdp = "udp";
+        public const string TransportRelay = "relay";
+        public const string RelayRoomFile = "relay-room.txt";
+        public const string HostListeningFile = "host-listening";
         public const string RejoinSameSession = "same-session";
         public const string RejoinNewSession = "new-session";
         public const string LeaveHandoff = "handoff";

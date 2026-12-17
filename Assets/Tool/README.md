@@ -231,7 +231,8 @@ EditMode tests live outside the shipped package under `Assets/Tests/EditMode`:
 
 The standalone process harness lives under `Assets/Tests/PlayMode`. It builds a small player, launches a host and
 clients as real OS processes, and runs either host handoffs or an unclean host loss (`-hostMigrationProcessScenario
-lost-host`, which kills the host process):
+lost-host`, which kills the host process). It uses UDP on localhost; add `-hostMigrationProcessTransport relay` to run the
+same scenarios through a PurrTransport relay room:
 
 ```powershell
 & 'C:\Program Files\Unity\Hub\Editor\6000.3.8f1\Editor\Unity.exe' -batchmode -nographics -projectPath <project> -executeMethod PurrNet.HostMigration.Tests.PlayMode.Editor.HostMigrationPlayModeProcessTestCommand.Run -hostMigrationProcessResults <abs path> -hostMigrationProcessTimeout 180 -logFile <abs path>\playmode.log
