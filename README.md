@@ -12,7 +12,7 @@ Add this Git URL in Unity's Package Manager:
 https://github.com/PurrNet/HostMigration.git?path=/Assets/Tool#dev
 ```
 
-Needs PurrNet `1.27.0-beta.6` or newer.
+Needs PurrNet `1.27.0-beta.10` or newer.
 
 ## Setup
 
@@ -30,6 +30,7 @@ orchestrator.BeginHostHandoff();
 ## Good to know
 
 - The new host can only keep what it already had. Anything hidden from that player is lost.
+- To leave for good, call `StopClient()`. It also ends a migration that is running.
 - Kicked players don't migrate.
 - On UDP and Steam, a player whose internet drops for more than a few seconds can end up hosting an empty match. The relay prevents this.
 - On UDP, players can see each other's IP addresses, and the new host has to be reachable (open port).

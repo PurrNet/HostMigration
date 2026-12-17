@@ -7,7 +7,7 @@ player becomes the new host, gives a transport adapter a chance to prepare the r
 The package does not replicate game state. What survives a migration is what PurrNet and your packages keep on the
 promoted peer.
 
-Needs PurrNet `1.27.0-beta.6` or newer.
+Needs PurrNet `1.27.0-beta.10` or newer.
 
 ## Basic setup
 
@@ -147,8 +147,9 @@ Graceful handoff:
    one-use authorization (valid about a minute) goes only to the nominee, in the handoff's private authorization
    message.
 2. The nominee claims with it while the old host is still connected, then promotes. Everyone else transfers.
-3. If the claim is refused with `host_connected` (the authorization is missing, used or expired), the nominee drops
-   it and continues as a lost-host claim; the old host is leaving after COMMIT anyway. `invalid_host_secret` on
+3. If the claim is refused with `host_connected` or `invalid_secret` (the authorization is missing, used or expired),
+   the nominee drops it and continues as a lost-host claim; the old host is leaving after COMMIT anyway.
+   `invalid_host_secret` on
    the host ends the handoff before COMMIT and the host stays.
 
 Lost-host relay migration also works against older migration-capable PurrLay relays: when the join details carry
@@ -167,6 +168,8 @@ transport keeps the meaning of the address; the package only maps players to rou
 
 When the connection times out, each player first tries the old host again for 5 seconds. If it answers, they rejoin and
 nothing migrates. Otherwise they elect a new host, and if that player doesn't answer within 8 seconds, the next one.
+When the old host said it was stopping, the first wait can take up to 18 seconds, because that message may not have
+reached everyone.
 
 Nothing settles who hosts on these transports, so a player who stays offline longer than that can still end up hosting
 an empty match. On UDP the new host must be reachable on the server port, and every player learns the others' IP
@@ -206,8 +209,10 @@ Automatic migration starts on a client-only peer when `NetworkManager.onClientDi
 connection, after it had been connected with a cached local player and a known host. When
 `ClientDisconnectInfo.wasLocalRequest` is true (`StopClient`, or the stops PurrNet's own promotion and transfer
 make) and `Ignore Client Requested Disconnects` is enabled, nothing happens. Nothing happens either when
-`ClientDisconnectInfo.wasKicked` is true: the host is still there, so a kick ends the session. Otherwise, after
-`Migration Delay Seconds`, the orchestrator builds a plan and attempts the migration.
+`ClientDisconnectInfo.wasKicked` is true: the server kicked this player or refused its login, so the session ends.
+Otherwise, after `Migration Delay Seconds`, the orchestrator builds a plan and attempts the migration.
+
+To leave for good, call `StopClient()`. During a migration it ends that migration and raises `migrationAborted`.
 
 Migration can still fail if the local player or host state was not received before the disconnect, no replacement
 can be selected, the adapter cannot prepare a route, or PurrNet cannot promote or reconnect within
@@ -225,7 +230,8 @@ way and giving up would strand them.
 - `migrationPlayerReady`, `migrationPlayerDeparted`, `migrationRosterCompleted`: the promoted host's roster (see
   above).
 - `migrationFailed`: with the reason when a migration ends unsuccessfully.
-- `migrationAborted`: on ready clients when the leaving host cancels a handoff before COMMIT.
+- `migrationAborted`: on ready clients when the leaving host cancels a handoff before COMMIT, or when this player
+  leaves or is kicked during a migration.
 
 `isMigrating`, `isOutgoingHostHandoff`, `currentHostPlayer`, `currentHostTerm` and `currentSessionId` expose the
 current state. `TryBeginHostHandoff()` returns whether a handoff started; `BeginHostHandoff()` is the
