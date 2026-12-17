@@ -295,6 +295,27 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [Test]
+        public void AbandonedAttemptsAreForgotten()
+        {
+            using var rig = RelayRig.Create();
+            var now = 100d;
+            rig.adapter.clockOverride = () => now;
+
+            Assert.IsTrue(Refused("abandoned"));
+            Assert.IsTrue(Refused("next"));
+            now += 30d;
+            Assert.IsFalse(Refused("next"));
+            Assert.IsTrue(Refused("abandoned"), "The abandoned attempt's start time is gone.");
+
+            bool Refused(string attemptId)
+            {
+                var context = new HostMigrationContext(rig.manager, Local, true, new[] { Local, Other }, false,
+                    ConnectionState.Disconnected, ConnectionState.Disconnected, migrationAttemptId: attemptId);
+                return rig.adapter.ShouldRetryAfterPreparationFailure(null, context, "refused [host_connected]");
+            }
+        }
+
+        [Test]
         public void HostConnectedOnAHandoffDropsTheAuthorization()
         {
             using var rig = RelayRig.Create();

@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -47,8 +46,8 @@ namespace PurrNet.HostMigration
 
         private readonly ConditionalWeakTable<PurrTransport, CancellationTokenSource> _claimCancellations = new();
 
-        // When each migration attempt first saw host_connected.
-        private readonly Dictionary<string, double> _hostConnectedSince = new();
+        // When the latest migration attempt first saw host_connected, per transport.
+        private readonly ConditionalWeakTable<PurrTransport, HostConnectedAttempt> _hostConnectedAttempts = new();
 
         internal Func<PurrTransport, Task<MigrationJoinInfo>> stateReaderOverride;
         internal Func<PurrTransport, PlayerID, int?, string, Task<MigrationJoinInfo>> claimOverride;
@@ -67,6 +66,12 @@ namespace PurrNet.HostMigration
         private sealed class GenerationBox
         {
             public int generation;
+        }
+
+        private sealed class HostConnectedAttempt
+        {
+            public string attemptId;
+            public double since;
         }
 
         public override bool CanHandle(HostMigrationContext context)
@@ -174,7 +179,7 @@ namespace PurrNet.HostMigration
                 }
 
                 if (!context.isHandoffRecovery && context.hasAuthoritativeHostPlayer && context.authoritativeHostTerm > 0 &&
-                    _hostConnectedSince.TryGetValue(AttemptKey(context), out var since) &&
+                    TryGetHostConnectedSince(context, out var since) &&
                     Now() - since >= ReconnectToConnectedHostSeconds)
                 {
                     // Only this peer lost its connection.
@@ -275,13 +280,21 @@ namespace PurrNet.HostMigration
             {
                 // A lost host can stay connected on the relay for a few seconds; a handoff claim with a valid
                 // authorization never gets here (see ShouldPivotCommittedHandoffAfterPreparationFailure).
-                var key = AttemptKey(context);
-                if (!_hostConnectedSince.TryGetValue(key, out var since))
-                    _hostConnectedSince[key] = since = Now();
+                if (!TryGetPurrTransport(context, out var transport))
+                    return false;
+
+                if (!TryGetHostConnectedSince(context, out var since))
+                {
+                    since = Now();
+                    var attempt = _hostConnectedAttempts.GetOrCreateValue(transport);
+                    attempt.attemptId = AttemptKey(context);
+                    attempt.since = since;
+                }
+
                 if (Now() - since < HostConnectedRetrySeconds)
                     return true;
 
-                _hostConnectedSince.Remove(key);
+                ForgetAttempt(context);
                 return false;
             }
 
@@ -417,7 +430,20 @@ namespace PurrNet.HostMigration
 
         private void ForgetAttempt(HostMigrationContext context)
         {
-            _hostConnectedSince.Remove(AttemptKey(context));
+            if (TryGetHostConnectedSince(context, out _) && TryGetPurrTransport(context, out var transport))
+                _hostConnectedAttempts.Remove(transport);
+        }
+
+        private bool TryGetHostConnectedSince(HostMigrationContext context, out double since)
+        {
+            since = 0d;
+            if (!TryGetPurrTransport(context, out var transport) ||
+                !_hostConnectedAttempts.TryGetValue(transport, out var attempt) ||
+                attempt.attemptId != AttemptKey(context))
+                return false;
+
+            since = attempt.since;
+            return true;
         }
 
         private static string AttemptKey(HostMigrationContext context) => context?.migrationAttemptId ?? string.Empty;
