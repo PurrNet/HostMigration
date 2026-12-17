@@ -31,7 +31,7 @@ orchestrator.BeginHostHandoff();
 
 - The new host can only keep what it already had. Anything hidden from that player is lost.
 - Kicked players don't migrate.
-- On UDP and Steam, a player who loses only their own connection can end up hosting an empty match. The relay prevents this.
+- On UDP and Steam, a player whose internet drops for more than a few seconds can end up hosting an empty match. The relay prevents this.
 - On UDP, players can see each other's IP addresses, and the new host has to be reachable (open port).
 
 See the [full guide](Assets/Tool/README.md) for events, custom host selection and other transports.

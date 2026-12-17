@@ -86,6 +86,7 @@ namespace PurrNet.HostMigration
         private readonly List<PlayerID> _recoveryExcludedPlayers = new();
         private HostMigrationHostState _serverHostState;
         private bool _hasServerHostState;
+        private bool _hostMayBeUp;
         private string _migrationAttemptId;
         private bool _requiresAuthoritativeCompletion;
         private bool _isOutgoingHostHandoff;
@@ -746,6 +747,20 @@ namespace PurrNet.HostMigration
                     yield return null;
             }
 
+            var hostMayBeUp = _hostMayBeUp;
+            _hostMayBeUp = false;
+            if (hostMayBeUp && !_hasHandoffRequest && _hasCurrentHostPlayer && _transportAdapter &&
+                _transportAdapter.returnToHostSeconds > 0f)
+            {
+                var returned = new ReturnToHostResult();
+                yield return TryReturnToHost(CreateCurrentContext(), deadline, returned);
+                if (returned.plan != null)
+                {
+                    CompleteMigration(returned.plan, returned.plan.hostTerm);
+                    yield break;
+                }
+            }
+
             var targetHostTerm = GetTargetHostTermForCurrentMigration();
             var handoffReadyPhaseCompleted = false;
 
@@ -1113,6 +1128,68 @@ namespace PurrNet.HostMigration
                 yield break;
             }
 
+            CompleteMigration(plan, targetHostTerm);
+        }
+
+        private sealed class ReturnToHostResult
+        {
+            public HostMigrationPlan plan;
+        }
+
+        // The transport still points at the old host. If it answers, only this client's connection was lost.
+        private IEnumerator TryReturnToHost(HostMigrationContext context, double deadline, ReturnToHostResult result)
+        {
+            var plan = new HostMigrationPlan(HostMigrationDecision.TransferToServer, _cachedLocalPlayer,
+                context.authoritativeHostPlayer, default(HostMigrationTarget).WithSessionId(context.sessionId),
+                _transportAdapter, "the connection timed out, the host may still be there",
+                context.authoritativeHostTerm, true,
+                HostMigrationRoster.Include(context.players, context.authoritativeHostPlayer));
+            SetActiveMigration(plan, context);
+
+            _hasServerHostState = false;
+            Task<HostMigrationTransitionOutcome> task;
+            try
+            {
+                task = StartNetworkTransition(plan,
+                    Mathf.Max(0.1f, (float)(deadline - Time.realtimeSinceStartupAsDouble)),
+                    _migrationCancellation.Token);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e, this);
+                yield break;
+            }
+
+            var giveUpAt = Time.realtimeSinceStartupAsDouble + _transportAdapter.returnToHostSeconds;
+            while (!task.IsCompleted && (Time.realtimeSinceStartupAsDouble < giveUpAt ||
+                                         _networkManager.clientState == ConnectionState.Connected))
+                yield return null;
+
+            if (!task.IsCompleted)
+            {
+                _migrationCancellation.Cancel();
+                while (!task.IsCompleted)
+                    yield return null;
+                _migrationCancellation.Dispose();
+                _migrationCancellation = new CancellationTokenSource();
+            }
+
+            if (task.IsFaulted)
+                Debug.LogException(task.Exception, this);
+            if (task.Status != TaskStatus.RanToCompletion || !task.Result.succeeded)
+                yield break;
+
+            var hostStateDeadline = Time.realtimeSinceStartupAsDouble + ServerHostStateWaitSeconds;
+            while (!_hasServerHostState && _lastObservedClientState == ConnectionState.Connected &&
+                   Time.realtimeSinceStartupAsDouble < hostStateDeadline)
+                yield return null;
+
+            if (_lastObservedClientState == ConnectionState.Connected)
+                result.plan = _hasServerHostState ? FollowServerHostState(plan, context) : plan;
+        }
+
+        private void CompleteMigration(HostMigrationPlan plan, uint targetHostTerm)
+        {
             CompleteClientStatePreservation();
             if (plan.shouldPromote)
                 ConfirmKnownDepartures();
@@ -2587,7 +2664,10 @@ namespace PurrNet.HostMigration
             if (info.wasKicked)
                 return;
 
+            // A host that stops its server says so. A timeout can also be this client's own connection.
+            _hostMayBeUp = info.reason != DisconnectReason.ServerRequest;
             TryStartAutomaticDisconnectMigration(wasLocalRequest);
+            _hostMayBeUp &= isMigrating;
         }
 
         private void PivotGracefulHandoffToUncleanLoss()

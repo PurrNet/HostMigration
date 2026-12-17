@@ -327,10 +327,15 @@ namespace PurrNet.HostMigration
 
         /// <summary>
         /// How long a transfer waits for the elected host to come up before it fails, so another player can be
-        /// elected. 0 waits for the whole migration timeout. Only safe where the transport settles who hosts: without
-        /// that, peers that give up at different times would start separate sessions.
+        /// elected. 0 waits for the whole migration timeout.
         /// </summary>
         internal virtual float transferAttemptSeconds => 0f;
+
+        /// <summary>
+        /// How long a client whose connection timed out tries the old host again before anyone is elected. For
+        /// transports where nothing else can tell a lost host from a lost connection. 0 elects right away.
+        /// </summary>
+        internal virtual float returnToHostSeconds => 0f;
 
         /// <summary>
         /// Returns true for transient preparation failures that can safely be resolved again
@@ -495,9 +500,20 @@ namespace PurrNet.HostMigration
         // Peers reconnect to the new host's own route; nothing needs the old server once COMMIT is out.
         public override bool keepsLeavingHostServerUntilClaimed => false;
 
+        // The player elected next waits as long as this before it hosts, so everyone gives up at about the same time.
+        internal override float transferAttemptSeconds => 8f;
+
+        internal override float returnToHostSeconds => 5f;
+
         public override bool CanHandle(HostMigrationContext context)
         {
             return TryGetPeerTransport(context, out _);
+        }
+
+        public override bool ShouldRetryAfterTransitionFailure(HostMigrationPlan plan,
+            HostMigrationContext context, HostMigrationTransitionOutcome transitionResult)
+        {
+            return plan != null && plan.shouldTransfer;
         }
 
         public override bool TryCreatePromotionTarget(HostMigrationContext context,

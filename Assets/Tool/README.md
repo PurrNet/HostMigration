@@ -165,9 +165,12 @@ PlayerID-to-route directory to every client, including late joiners, and the sel
 `TryPreparePeerMigrationEndpoint` before PurrNet transfers (or promotes, which listens on its own route). The
 transport keeps the meaning of the address; the package only maps players to routes.
 
-Nothing settles who hosts on these transports. A player who loses only their own connection can elect themselves and
-host an empty match, and if the elected player is gone too, the migration fails instead of trying the next one. On UDP
-the new host must be reachable on the server port, and every player learns the others' IP addresses.
+When the connection times out, each player first tries the old host again for 5 seconds. If it answers, they rejoin and
+nothing migrates. Otherwise they elect a new host, and if that player doesn't answer within 8 seconds, the next one.
+
+Nothing settles who hosts on these transports, so a player who stays offline longer than that can still end up hosting
+an empty match. On UDP the new host must be reachable on the server port, and every player learns the others' IP
+addresses.
 
 ### Direct endpoint adapter
 
@@ -239,8 +242,8 @@ EditMode tests live outside the shipped package under `Assets/Tests/EditMode`:
 The standalone process harness lives under `Assets/Tests/PlayMode`. It builds a small player, launches a host and
 clients as real OS processes, and runs either host handoffs or an unclean host loss (`-hostMigrationProcessScenario
 lost-host`, which kills the host process, and with `-hostMigrationProcessKillElected` the first elected player too). It
-uses UDP on localhost; add `-hostMigrationProcessTransport relay` to run the
-same scenarios through a PurrTransport relay room:
+uses UDP on localhost; add `-hostMigrationProcessTransport relay` to run the same scenarios through a PurrTransport
+relay room, or `peer` for the built-in UDP adapter (`lost-host`, and `drop`, where one client loses its connection):
 
 ```powershell
 & 'C:\Program Files\Unity\Hub\Editor\6000.3.8f1\Editor\Unity.exe' -batchmode -nographics -projectPath <project> -executeMethod PurrNet.HostMigration.Tests.PlayMode.Editor.HostMigrationPlayModeProcessTestCommand.Run -hostMigrationProcessResults <abs path> -hostMigrationProcessTimeout 180 -logFile <abs path>\playmode.log

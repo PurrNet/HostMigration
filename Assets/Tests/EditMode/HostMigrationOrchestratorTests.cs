@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using PurrNet.Transports;
@@ -3424,9 +3425,12 @@ namespace PurrNet.HostMigration.Tests
             public int transferPreparationCount;
             public bool retryFailedTransfers;
             public float giveUpTransferAfterSeconds;
+            public float tryOldHostForSeconds;
             public HostMigrationContext lastPromotionContext;
 
             internal override float transferAttemptSeconds => giveUpTransferAfterSeconds;
+
+            internal override float returnToHostSeconds => tryOldHostForSeconds;
 
             public override bool ShouldRetryAfterTransitionFailure(HostMigrationPlan plan,
                 HostMigrationContext context, HostMigrationTransitionOutcome transitionResult)
@@ -3855,7 +3859,7 @@ namespace PurrNet.HostMigration.Tests
         }
 
         private static void LoseHost(OrchestratorRig rig, HostMigrationTransportAdapter adapter,
-            PlayerID local, PlayerID host, PlayerID other)
+            PlayerID local, PlayerID host, PlayerID other, DisconnectReason reason = DisconnectReason.Timeout)
         {
             rig.orchestrator.transportAdapter = adapter;
             rig.orchestrator.migrationDelaySeconds = 0f;
@@ -3864,7 +3868,99 @@ namespace PurrNet.HostMigration.Tests
             rig.orchestrator.RecordPlayerJoined(other);
             rig.orchestrator.RecordCurrentHost(host, 4);
             rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
-            rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.Timeout, false);
+            rig.orchestrator.RecordTransportDisconnected(new Connection(1), reason, false);
+        }
+
+        private static Task<HostMigrationTransitionOutcome> NeverConnects(CancellationToken token)
+        {
+            var never = new TaskCompletionSource<HostMigrationTransitionOutcome>();
+            token.Register(() => never.TrySetResult(new HostMigrationTransitionOutcome(
+                HostMigrationTransitionStatus.Cancelled, "cancelled")));
+            return never.Task;
+        }
+
+        [UnityTest]
+        public IEnumerator LostConnection_TriesTheOldHostBeforeElecting(
+            [Values("host is there", "host is gone", "host stopped")] string scenario)
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var tried = new List<PlayerID>();
+            HostMigrationPlan completed = null;
+            var plansSelected = 0;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                var other = HostMigrationContextFactory.Player(3);
+                adapter.tryOldHostForSeconds = 0.2f;
+                rig.orchestrator.planSelected += _ => plansSelected++;
+                rig.orchestrator.migrationCompleted += plan => completed = plan;
+                rig.orchestrator.networkTransitionOverride = (plan, token) =>
+                {
+                    tried.Add(plan.promotedPlayer);
+                    if (plan.shouldTransfer && scenario != "host is there")
+                        return NeverConnects(token);
+
+                    if (plan.shouldTransfer)
+                    {
+                        rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                        rig.orchestrator.RecordCurrentHost(host, 4);
+                    }
+
+                    return Task.FromResult(HostMigrationTransitionOutcome.Success("connected"));
+                };
+                LoseHost(rig, adapter, local, host, other, scenario == "host stopped"
+                    ? DisconnectReason.ServerRequest
+                    : DisconnectReason.Timeout);
+
+                yield return WaitUntilDone(rig);
+
+                if (scenario == "host is there")
+                {
+                    CollectionAssert.AreEqual(new[] { host }, tried);
+                    Assert.AreEqual(0, plansSelected, "Nobody was elected.");
+                    Assert.IsTrue(completed.isAuthoritativeHostReconnect);
+                    Assert.AreEqual(host, rig.orchestrator.currentHostPlayer);
+                    Assert.AreEqual(4u, completed.hostTerm);
+                }
+                else
+                {
+                    CollectionAssert.AreEqual(scenario == "host is gone" ? new[] { host, local } : new[] { local },
+                        tried);
+                    Assert.AreEqual(local, rig.orchestrator.currentHostPlayer);
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void PeerAdapter_ElectsTheNextPlayerWhenATransferFails()
+        {
+            var adapter = ScriptableObject.CreateInstance<PeerEndpointHostMigrationTransportAdapter>();
+            try
+            {
+                var local = HostMigrationContextFactory.Player(2);
+                var other = HostMigrationContextFactory.Player(3);
+                var failure = HostMigrationTransitionOutcome.Failure("no answer");
+                var transfer = new HostMigrationPlan(HostMigrationDecision.TransferToServer, local, other,
+                    default(HostMigrationTarget), adapter, "test");
+                var promotion = new HostMigrationPlan(HostMigrationDecision.PromoteToServer, local, local,
+                    default(HostMigrationTarget), adapter, "test");
+
+                Assert.Greater(adapter.transferAttemptSeconds, 0f);
+                Assert.Greater(adapter.returnToHostSeconds, 0f);
+                Assert.IsTrue(adapter.ShouldRetryAfterTransitionFailure(transfer, null, failure));
+                Assert.IsFalse(adapter.ShouldRetryAfterTransitionFailure(promotion, null, failure));
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+            }
         }
 
         private static IEnumerator WaitUntilDone(OrchestratorRig rig)
