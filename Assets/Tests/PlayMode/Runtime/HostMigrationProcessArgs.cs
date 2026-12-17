@@ -17,7 +17,14 @@ namespace PurrNet.HostMigration.Tests.PlayMode
         // The host kicks client 0: it must leave without migrating while the host and the other clients carry on
         // (see HostMigrationStandaloneBootstrap.RunKick). Needs at least two clients.
         public const string ScenarioKick = "kick";
+
+        // The client that would be elected loses only its own connection: it must return to the host, and nobody
+        // migrates (see HostMigrationStandaloneBootstrap.RunDrop). UDP only, in a development build.
+        public const string ScenarioDrop = "drop";
         public const string TransportUdp = "udp";
+
+        // UDP with the built-in adapter. Every process shares 127.0.0.1 and one port.
+        public const string TransportPeer = "peer";
         public const string TransportRelay = "relay";
         public const string RelayRoomFile = "relay-room.txt";
         public const string HostListeningFile = "host-listening";
@@ -119,10 +126,10 @@ namespace PurrNet.HostMigration.Tests.PlayMode
             }
 
             if (args.scenario != ScenarioHandoff && args.scenario != ScenarioLostHost &&
-                args.scenario != ScenarioRejoin && args.scenario != ScenarioKick)
+                args.scenario != ScenarioRejoin && args.scenario != ScenarioKick && args.scenario != ScenarioDrop)
             {
-                failure = $"-hm-scenario must be '{ScenarioHandoff}', '{ScenarioLostHost}', '{ScenarioRejoin}' " +
-                          $"or '{ScenarioKick}'.";
+                failure = $"-hm-scenario must be '{ScenarioHandoff}', '{ScenarioLostHost}', '{ScenarioRejoin}', " +
+                          $"'{ScenarioKick}' or '{ScenarioDrop}'.";
                 return false;
             }
 

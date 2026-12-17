@@ -111,7 +111,8 @@ namespace PurrNet.HostMigration.Tests.PlayMode
             ConfigureTransport();
             SubscribeOrchestrator();
             StartCoroutine(_args.scenario == HostMigrationProcessArgs.ScenarioRejoin ? RunRejoin() :
-                _args.scenario == HostMigrationProcessArgs.ScenarioKick ? RunKick() : Run());
+                _args.scenario == HostMigrationProcessArgs.ScenarioKick ? RunKick() :
+                _args.scenario == HostMigrationProcessArgs.ScenarioDrop ? RunDrop() : Run());
         }
 
         private void ConfigureTransport()
@@ -391,6 +392,87 @@ namespace PurrNet.HostMigration.Tests.PlayMode
             }
 
             Finish(true, $"Stayed in the session through another client's kick: {DescribeState()}");
+        }
+
+        private const string DropDoneFile = "drop-done";
+
+        private IEnumerator RunDrop()
+        {
+            _networkManager.onClientDisconnected += _ =>
+            {
+                _clientDisconnected = true;
+                Debug.Log($"[HM Drop] clientDisconnected: {DescribeState()}");
+            };
+
+            if (_args.role == HostMigrationProcessRole.Host)
+                _networkManager.StartServer();
+            _networkManager.StartClient();
+
+            yield return WaitUntil(Connected, _args.connectTimeoutSeconds,
+                () => $"Connection timeout: {DescribeState()}");
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            WriteReadyFile();
+            yield return WaitUntil(() => AllClientsReady() && _networkManager.playerCount == _args.clientCount + 1,
+                _args.connectTimeoutSeconds, () => $"Not every client joined: {DescribeState()}");
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            var player = _networkManager.localPlayer;
+            if (_args.role == HostMigrationProcessRole.Client && IsFirstClient(player))
+            {
+                // Long enough for the host's migration data to have arrived.
+                yield return new WaitForSecondsRealtime(KickSettleSeconds);
+                SimulateNoConnection(true);
+                yield return WaitUntil(() => _clientDisconnected, _args.migrationTimeoutSeconds,
+                    () => $"The connection never dropped: {DescribeState()}");
+                SimulateNoConnection(false);
+                yield return WaitUntil(() => Connected() && !_orchestrator.isMigrating, _args.migrationTimeoutSeconds,
+                    () => $"Never got back to the host: {DescribeState()}");
+                yield return new WaitForSecondsRealtime(KickSettleSeconds);
+                WriteCoordinationFile(DropDoneFile, DescribeState());
+            }
+            else
+            {
+                var donePath = Path.Combine(_args.coordinationPath, DropDoneFile);
+                yield return WaitUntil(() => File.Exists(donePath), _args.migrationTimeoutSeconds,
+                    () => $"The dropped client never finished: {DescribeState()}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(_failure)) { Finish(false, _failure); yield break; }
+
+            var isHost = _args.role == HostMigrationProcessRole.Host;
+            if (_plansSelected != 0 || _networkManager.isServer != isHost || !Connected() ||
+                _networkManager.localPlayer != player || _networkManager.playerCount != _args.clientCount + 1)
+            {
+                Finish(false, $"One client's lost connection changed the session: {DescribeState()}");
+                yield break;
+            }
+
+            // The host leaves last, or its exit would be a real host loss.
+            if (isHost)
+                yield return new WaitForSecondsRealtime(KickSettleSeconds);
+            Finish(true, $"Still in the same session: {DescribeState()}");
+        }
+
+        private bool IsFirstClient(PlayerID player)
+        {
+            for (int i = 0; i < _args.clientCount; i++)
+            {
+                var other = ReadClientPlayer(i);
+                if (!other.HasValue || other.Value.id.value < player.id.value)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private void SimulateNoConnection(bool enabled)
+        {
+            var simulation = NetworkSimulation.@default;
+            simulation.includeInBuild = true;
+            simulation.simulatePacketLoss = enabled;
+            simulation.packetLossChance = 100;
+            _transport.networkSimulation = simulation;
         }
 
         private bool AllClientsReady()

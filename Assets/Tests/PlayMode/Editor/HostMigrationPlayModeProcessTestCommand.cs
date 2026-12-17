@@ -37,10 +37,16 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
             var rejoinScenario = scenario == HostMigrationProcessArgs.ScenarioRejoin;
             var transportName = GetArgument("-hostMigrationProcessTransport") ?? HostMigrationProcessArgs.TransportUdp;
             var useRelay = transportName == HostMigrationProcessArgs.TransportRelay;
-            if (!useRelay && transportName != HostMigrationProcessArgs.TransportUdp)
+            var usePeerAdapter = transportName == HostMigrationProcessArgs.TransportPeer;
+            if (!useRelay && !usePeerAdapter && transportName != HostMigrationProcessArgs.TransportUdp)
                 throw new ArgumentException($"Unknown -hostMigrationProcessTransport '{transportName}'.");
             if (useRelay && rejoinScenario)
                 throw new ArgumentException("The rejoin scenario moves between UDP addresses and can't run over the relay.");
+            if (usePeerAdapter && scenario == HostMigrationProcessArgs.ScenarioHandoff)
+                throw new ArgumentException("A handoff needs a second port, and peers on one machine share one.");
+            var dropScenario = scenario == HostMigrationProcessArgs.ScenarioDrop;
+            if (dropScenario && !usePeerAdapter)
+                throw new ArgumentException("The drop scenario needs -hostMigrationProcessTransport peer.");
             var kickScenario = scenario == HostMigrationProcessArgs.ScenarioKick;
             var clientCount = rejoinScenario ? 1 : GetIntArgument("-hostMigrationProcessClientCount", DefaultClientCount);
             var firstLeave = GetArgument("-hostMigrationProcessFirstLeave") ?? HostMigrationProcessArgs.LeaveHandoff;
@@ -62,8 +68,10 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
 
                 Directory.CreateDirectory(resultsRoot);
 
-                CreateHarnessScene(cookieScope, useRelay);
-                var playerPath = BuildHarnessPlayer(resultsRoot);
+                CreateHarnessScene(cookieScope, useRelay, usePeerAdapter);
+                // Packet loss simulation is compiled out of release builds.
+                var playerPath = BuildHarnessPlayer(resultsRoot,
+                    dropScenario ? BuildOptions.Development : BuildOptions.None);
                 var port = ReservePortRange(clientCount + 1);
                 var coordinationPath = Path.Combine(resultsRoot, "coordination");
                 Directory.CreateDirectory(coordinationPath);
@@ -86,7 +94,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
 
                 if (rejoinScenario)
                     ValidateRejoinResults(resultFiles, firstLeave, secondLeave, rejoinMode);
-                else if (kickScenario)
+                else if (kickScenario || dropScenario)
                     ValidateKickResults(resultFiles);
                 else
                     ValidateResults(resultFiles, coordinationPath, handoffs, clientCount, scenario);
@@ -102,7 +110,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
             }
         }
 
-        private static void CreateHarnessScene(CookieScope cookieScope, bool useRelay)
+        private static void CreateHarnessScene(CookieScope cookieScope, bool useRelay, bool usePeerAdapter)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(ScenePath) ?? ".");
 
@@ -123,8 +131,9 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
 
             var orchestrator = gameObject.AddComponent<HostMigrationOrchestrator>();
             var bootstrap = gameObject.AddComponent<HostMigrationStandaloneBootstrap>();
-            HostMigrationTransportAdapter adapter = useRelay
-                ? GetOrCreateAsset<PurrTransportRelayHostMigrationAdapter>(RelayAdapterAssetPath)
+            // None for the peer transport: the orchestrator makes its own.
+            HostMigrationTransportAdapter adapter = usePeerAdapter ? null
+                : useRelay ? GetOrCreateAsset<PurrTransportRelayHostMigrationAdapter>(RelayAdapterAssetPath)
                 : GetOrCreateAsset<HostMigrationProcessTransportAdapter>(AdapterAssetPath);
 
             orchestrator.networkManager = networkManager;
@@ -162,7 +171,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
             return asset;
         }
 
-        private static string BuildHarnessPlayer(string resultsRoot)
+        private static string BuildHarnessPlayer(string resultsRoot, BuildOptions options)
         {
             var buildTarget = GetBuildTarget();
             var buildPath = GetPlayerPath(resultsRoot, buildTarget);
@@ -173,7 +182,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                 scenes = new[] { ScenePath },
                 locationPathName = buildPath,
                 target = buildTarget,
-                options = BuildOptions.None
+                options = options
             });
 
             if (report.summary.result != BuildResult.Succeeded)
