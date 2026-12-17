@@ -1,3 +1,11 @@
+# [1.0.0-preview.8](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.7...v1.0.0-preview.8) (2026-12-17)
+
+
+### Bug Fixes
+
+* a kicked client leaves instead of starting a host migration ([3979866](https://github.com/PurrNet/HostMigration/commit/39798669b22bcb81406195c510f57d467663a828))
+* require PurrNet 1.26.0, the first stable version that reports kicks ([3d1a116](https://github.com/PurrNet/HostMigration/commit/3d1a1168c289955af884fadae8613483ec6e4f5a))
+
 # [1.0.0-preview.7](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.6...v1.0.0-preview.7) (2026-11-06)
 
 
