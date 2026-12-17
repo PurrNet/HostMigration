@@ -38,6 +38,13 @@ namespace PurrNet.HostMigration
         // The relay settles who hosts, so peers that give up at different times still end up with one host.
         internal override float transferAttemptSeconds => 12f;
 
+        // The relay let this peer in and it is trying a direct connection, which ends on the relay at the latest.
+        internal override bool IsReachingHost(HostMigrationContext context)
+        {
+            return TryGetPurrTransport(context, out var transport) &&
+                   transport.clientSessionLink == PurrTransport.SessionLink.Resolving;
+        }
+
         [SerializeField, Min(0f), Tooltip("Delay between claim attempts while the relay has not noticed the lost host.")]
         private float _claimRetryDelaySeconds = 1f;
 
@@ -136,31 +143,55 @@ namespace PurrNet.HostMigration
             {
                 // Someone claimed first. If the relay names another player, transfer to it. The relay checks the
                 // secret before the generation, and a claim rotates it, so losing the race usually reads as a bad secret.
-                var currentTask = ReadState(transport);
-                while (!currentTask.IsCompleted)
-                    yield return null;
-
-                if (TryGetResult(currentTask, out var current, out _))
+                MigrationJoinInfo current;
+                var stopReadingAt = Now() + HostConnectedRetrySeconds;
+                while (true)
                 {
-                    RecordObservedGeneration(transport, current.generation);
-                    if (TryResolveRelayWinner(current, expectedGeneration.Value, context, out var winner) &&
-                        winner != plan.localPlayer && !IsGone(context, winner))
+                    var currentTask = ReadState(transport);
+                    while (!currentTask.IsCompleted)
+                        yield return null;
+
+                    if (TryGetResult(currentTask, out current, out var stateFailure))
+                        break;
+
+                    if (!IsTransientRelayFailure(stateFailure))
                     {
-                        ForgetAttempt(context);
-                        result.SucceedWithResolvedPromotedPlayer(winner);
+                        result.Fail($"PurrTransport relay migration could not read the room state: {stateFailure}");
                         yield break;
                     }
 
-                    if (code == InvalidSecret && current.generation > expectedGeneration.Value)
+                    // A handoff has no time limit here, so drop its authorization and claim without it.
+                    if (authorization != null && Now() >= stopReadingAt)
                     {
-                        // Nobody to transfer to: this peer joined before the last claim. Claim again with fresh secrets.
-                        var refreshTask = Refresh(transport);
-                        while (!refreshTask.IsCompleted)
-                            yield return null;
-
-                        if (TryGetResult(refreshTask, out _, out _))
-                            code = GenerationMismatch;
+                        result.Fail(FormatClaimFailure(code, claimFailure));
+                        yield break;
                     }
+
+                    // Not another claim: the refusal moved PurrTransport to the current generation, so nobody could
+                    // tell a lost race from a wrong secret afterwards.
+                    var readAgainAt = Now() + _claimRetryDelaySeconds;
+                    do yield return null;
+                    while (Now() < readAgainAt);
+                }
+
+                RecordObservedGeneration(transport, current.generation);
+                if (TryResolveRelayWinner(current, expectedGeneration.Value, context, out var winner) &&
+                    winner != plan.localPlayer && !IsGone(context, winner))
+                {
+                    ForgetAttempt(context);
+                    result.SucceedWithResolvedPromotedPlayer(winner);
+                    yield break;
+                }
+
+                if (code == InvalidSecret && current.generation > expectedGeneration.Value)
+                {
+                    // Nobody to transfer to: this peer joined before the last claim. Claim again with fresh secrets.
+                    var refreshTask = Refresh(transport);
+                    while (!refreshTask.IsCompleted)
+                        yield return null;
+
+                    if (TryGetResult(refreshTask, out _, out _))
+                        code = GenerationMismatch;
                 }
             }
             else if (code == HostConnected && authorization == null)
@@ -283,6 +314,10 @@ namespace PurrNet.HostMigration
                 if (!TryGetPurrTransport(context, out var transport))
                     return false;
 
+                // After a handoff the leaving host can stay for its whole migration timeout, but it does leave.
+                if (context.isHandoffRecovery)
+                    return true;
+
                 if (!TryGetHostConnectedSince(context, out var since))
                 {
                     since = Now();
@@ -304,10 +339,10 @@ namespace PurrNet.HostMigration
         public override bool ShouldPivotCommittedHandoffAfterPreparationFailure(
             HostMigrationPlan plan, HostMigrationContext context, string failure)
         {
-            // With a handoff authorization, host_connected means the authorization was missing, used or expired.
+            // With a handoff authorization, both codes mean the authorization was missing, used or expired.
             // The old host is leaving after COMMIT anyway, so continue as a lost-host claim without it.
             return context != null && context.handoffAuthorization.isValid &&
-                   ParseFailureCode(failure) == HostConnected;
+                   ParseFailureCode(failure) is HostConnected or InvalidSecret;
         }
 
         /// <summary>

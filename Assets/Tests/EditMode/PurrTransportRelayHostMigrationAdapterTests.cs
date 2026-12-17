@@ -316,12 +316,97 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [Test]
-        public void HostConnectedOnAHandoffDropsTheAuthorization()
+        public void HostConnectedIsRetriedUntilTheLeavingHostIsGoneOnAHandoff()
+        {
+            using var rig = RelayRig.Create();
+            var now = 100d;
+            rig.adapter.clockOverride = () => now;
+            var context = new HostMigrationContext(rig.manager, Local, true, new[] { Local, Other }, false,
+                ConnectionState.Disconnected, ConnectionState.Disconnected, migrationAttemptId: "attempt-4",
+                isHandoffRecovery: true);
+
+            Assert.IsTrue(rig.adapter.ShouldRetryAfterPreparationFailure(null, context, "refused [host_connected]"));
+            now += 30d;
+            Assert.IsTrue(rig.adapter.ShouldRetryAfterPreparationFailure(null, context, "refused [host_connected]"));
+        }
+
+        [Test]
+        public void LostRaceIsFollowedEvenWhenTheRoomStateCannotBeReadAtFirst()
+        {
+            using var rig = RelayRig.Create();
+            var generation = 1;
+            var reads = 0;
+            rig.adapter.generationOverride = _ => generation;
+            rig.adapter.claimOverride = (_, _, _, _) =>
+            {
+                // The refusal names the current generation, and PurrTransport takes it over.
+                generation = 2;
+                return Task.FromException<MigrationJoinInfo>(new RelayMigrationRejectedException("invalid_secret",
+                    "Invalid migration secret", 2));
+            };
+            rig.adapter.stateReaderOverride = _ => ++reads < 3
+                ? Task.FromException<MigrationJoinInfo>(new Exception("timed out"))
+                : Task.FromResult(State(2, PurrTransport.RelayPlayerId(Other)));
+
+            var result = rig.Promote(rig.context);
+            for (int i = 0; i < 5 && !result.succeeded; i++)
+            {
+                Assert.IsTrue(rig.adapter.ShouldRetryAfterPreparationFailure(null, rig.context, result.failure),
+                    result.failure);
+                result = rig.Promote(rig.context);
+            }
+
+            Assert.IsTrue(result.succeeded);
+            Assert.AreEqual(Other, result.resolvedPromotedPlayer);
+        }
+
+        [Test]
+        public void RefusedAuthorizationIsDroppedWhenTheRoomStateNeverLoads()
+        {
+            using var rig = RelayRig.Create();
+            var now = 100d;
+            var reads = 0;
+            rig.adapter.clockOverride = () => now;
+            rig.adapter.generationOverride = _ => 1;
+            rig.adapter.claimOverride = (_, _, _, _) =>
+                Task.FromException<MigrationJoinInfo>(new RelayMigrationRejectedException("invalid_secret", "expired"));
+            rig.adapter.stateReaderOverride = _ =>
+            {
+                now += 1d;
+                // Ends the test instead of hanging it.
+                return Task.FromException<MigrationJoinInfo>(new Exception(++reads < 60 ? "403" : "Room not found"));
+            };
+
+            var handoff = rig.HandoffContext("grant-1");
+            var result = rig.Promote(handoff);
+
+            Assert.Less(reads, 60);
+            Assert.IsTrue(rig.adapter.ShouldPivotCommittedHandoffAfterPreparationFailure(null, handoff, result.failure));
+        }
+
+        [Test]
+        public void RefusedSecretEndsTheClaimWhenTheRoomIsGone()
         {
             using var rig = RelayRig.Create();
             rig.adapter.generationOverride = _ => 1;
             rig.adapter.claimOverride = (_, _, _, _) =>
-                Task.FromException<MigrationJoinInfo>(new RelayMigrationRejectedException("host_connected", "expired"));
+                Task.FromException<MigrationJoinInfo>(new RelayMigrationRejectedException("invalid_secret",
+                    "Invalid migration secret"));
+            rig.adapter.stateReaderOverride = _ => Task.FromException<MigrationJoinInfo>(new Exception("Room not found"));
+
+            var result = rig.Promote(rig.context);
+
+            Assert.IsFalse(result.succeeded);
+            Assert.IsFalse(rig.adapter.ShouldRetryAfterPreparationFailure(null, rig.context, result.failure));
+        }
+
+        [Test]
+        public void RefusedAuthorizationOnAHandoffIsDropped([Values("host_connected", "invalid_secret")] string code)
+        {
+            using var rig = RelayRig.Create();
+            rig.adapter.generationOverride = _ => 1;
+            rig.adapter.claimOverride = (_, _, _, _) =>
+                Task.FromException<MigrationJoinInfo>(new RelayMigrationRejectedException(code, "expired"));
 
             var handoff = rig.HandoffContext("grant-1");
             var result = rig.Promote(handoff);
