@@ -332,6 +332,25 @@ namespace PurrNet.HostMigration
         internal virtual float transferAttemptSeconds => 0f;
 
         /// <summary>
+        /// How long an elected player tries to start its server before it leaves hosting to the next player. Shorter
+        /// than <see cref="transferAttemptSeconds"/>, or it could start hosting after the others moved on. 0 tries
+        /// for the whole migration timeout.
+        /// </summary>
+        internal virtual float promotionAttemptSeconds => 0f;
+
+        /// <summary>
+        /// How much later than this peer the elected player can notice that the host stopped, when the message that
+        /// says so reached only this peer. The first transfer waits this much longer.
+        /// </summary>
+        internal virtual float electedPlayerDelaySeconds => 0f;
+
+        /// <summary>
+        /// True while the transport has reached the new host and is only finishing the connection, so the attempt is
+        /// not given up.
+        /// </summary>
+        internal virtual bool IsReachingHost(HostMigrationContext context) => false;
+
+        /// <summary>
         /// How long a client whose connection timed out tries the old host again before anyone is elected. For
         /// transports where nothing else can tell a lost host from a lost connection. 0 elects right away.
         /// </summary>
@@ -379,6 +398,8 @@ namespace PurrNet.HostMigration
             get => _requireEndpointForTransfer;
             set => _requireEndpointForTransfer = value;
         }
+
+        public override bool keepsLeavingHostServerUntilClaimed => false;
 
         public override bool CanHandle(HostMigrationContext context)
         {
@@ -502,6 +523,11 @@ namespace PurrNet.HostMigration
 
         // The player elected next waits as long as this before it hosts, so everyone gives up at about the same time.
         internal override float transferAttemptSeconds => 8f;
+
+        internal override float promotionAttemptSeconds => 5f;
+
+        // UDP times out after 5 seconds by default, and then that player tries the old host first.
+        internal override float electedPlayerDelaySeconds => 5f + returnToHostSeconds;
 
         internal override float returnToHostSeconds => 5f;
 

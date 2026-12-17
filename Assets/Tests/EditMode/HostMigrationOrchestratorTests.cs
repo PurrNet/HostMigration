@@ -3426,7 +3426,13 @@ namespace PurrNet.HostMigration.Tests
             public bool retryFailedTransfers;
             public float giveUpTransferAfterSeconds;
             public float tryOldHostForSeconds;
+            public float waitForElectedPlayerSeconds;
+            public bool isReachingHost;
             public HostMigrationContext lastPromotionContext;
+
+            internal override float electedPlayerDelaySeconds => waitForElectedPlayerSeconds;
+
+            internal override bool IsReachingHost(HostMigrationContext context) => isReachingHost;
 
             internal override float transferAttemptSeconds => giveUpTransferAfterSeconds;
 
@@ -3963,9 +3969,269 @@ namespace PurrNet.HostMigration.Tests
             }
         }
 
-        private static IEnumerator WaitUntilDone(OrchestratorRig rig)
+        private static IEnumerator WaitSeconds(float seconds)
         {
-            var until = Time.realtimeSinceStartup + 6f;
+            var until = Time.realtimeSinceStartupAsDouble + seconds;
+            while (Time.realtimeSinceStartupAsDouble < until)
+            {
+                UnityEditor.EditorApplication.QueuePlayerLoopUpdate();
+                yield return null;
+            }
+        }
+
+        [Test]
+        public void PeerAdapter_WaitsForAnElectedPlayerWhoNoticesTheLossLate()
+        {
+            var adapter = ScriptableObject.CreateInstance<PeerEndpointHostMigrationTransportAdapter>();
+            try
+            {
+                const float timeoutSeconds = 5f;
+                Assert.GreaterOrEqual(adapter.transferAttemptSeconds + adapter.electedPlayerDelaySeconds,
+                    timeoutSeconds + adapter.returnToHostSeconds + adapter.promotionAttemptSeconds);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator HostThatSaidItStops_GivesTheElectedPlayerLongerToNotice(
+            [Values(DisconnectReason.ServerRequest, DisconnectReason.Timeout)] DisconnectReason reason)
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var startedAt = new List<double>();
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var elected = HostMigrationContextFactory.Player(2);
+                var local = HostMigrationContextFactory.Player(5);
+                adapter.retryFailedTransfers = true;
+                adapter.giveUpTransferAfterSeconds = 0.2f;
+                adapter.waitForElectedPlayerSeconds = 1f;
+                rig.orchestrator.networkTransitionOverride = (plan, token) =>
+                {
+                    startedAt.Add(Time.realtimeSinceStartupAsDouble);
+                    return plan.shouldPromote
+                        ? Task.FromResult(HostMigrationTransitionOutcome.Success("hosting"))
+                        : NeverConnects(token);
+                };
+                LoseHost(rig, adapter, local, host, elected, reason);
+                yield return WaitUntilDone(rig);
+
+                Assert.AreEqual(2, startedAt.Count);
+                if (reason == DisconnectReason.ServerRequest)
+                    Assert.GreaterOrEqual(startedAt[1] - startedAt[0], 1.2d);
+                else
+                    Assert.Less(startedAt[1] - startedAt[0], 1d);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator TransferThatReachedTheHost_IsNotGivenUp()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var tries = 0;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var elected = HostMigrationContextFactory.Player(2);
+                var local = HostMigrationContextFactory.Player(5);
+                adapter.retryFailedTransfers = true;
+                adapter.giveUpTransferAfterSeconds = 0.2f;
+                adapter.isReachingHost = true;
+                rig.orchestrator.networkTransitionOverride = (_, token) =>
+                {
+                    tries++;
+                    return NeverConnects(token);
+                };
+                LoseHost(rig, adapter, local, host, elected);
+                yield return WaitSeconds(1f);
+                Assert.AreEqual(1, tries);
+
+                adapter.isReachingHost = false;
+                yield return WaitSeconds(0.3f);
+                Assert.AreEqual(2, tries);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator PeerAdapter_PlayerWhoCannotHostFollowsTheNextOne()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<PeerEndpointHostMigrationTransportAdapter>();
+            var tried = new List<PlayerID>();
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                var next = HostMigrationContextFactory.Player(3);
+                rig.orchestrator.networkTransitionOverride = (plan, token) =>
+                {
+                    tried.Add(plan.promotedPlayer);
+                    // The port stays taken.
+                    if (plan.shouldPromote)
+                        return NeverConnects(token);
+
+                    rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                    rig.orchestrator.RecordCurrentHost(next, 5);
+                    return Task.FromResult(HostMigrationTransitionOutcome.Success("connected"));
+                };
+                LoseHost(rig, adapter, local, host, next, DisconnectReason.ServerRequest);
+
+                // The others stop waiting for this player after 8 seconds. It must not start hosting after that.
+                yield return WaitUntilDone(rig, 7.5f);
+
+                CollectionAssert.AreEqual(new[] { local, next }, tried);
+                Assert.AreEqual(next, rig.orchestrator.currentHostPlayer);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator HostStateThatArrivesAfterTheMigration_ReplacesThePrediction([Values(4u, 5u, 6u)] uint term)
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var elected = HostMigrationContextFactory.Player(2);
+                var actual = HostMigrationContextFactory.Player(3);
+                var local = HostMigrationContextFactory.Player(5);
+                rig.orchestrator.networkTransitionOverride = (_, _) =>
+                    Task.FromResult(HostMigrationTransitionOutcome.Success("connected"));
+                LoseHost(rig, adapter, local, host, elected);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                yield return WaitUntilDone(rig);
+                Assert.AreEqual(elected, rig.orchestrator.currentHostPlayer);
+
+                rig.orchestrator.RecordCurrentHost(actual, term);
+                Assert.AreEqual(actual, rig.orchestrator.currentHostPlayer);
+                Assert.AreEqual(term, rig.orchestrator.currentHostTerm);
+
+                LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("conflicting host migration state"));
+                rig.orchestrator.RecordCurrentHost(elected, term);
+                Assert.AreEqual(actual, rig.orchestrator.currentHostPlayer, "Only a prediction gives way.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator KickedDuringAMigration_EndsIt()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var tries = 0;
+            string failure = null;
+            string abort = null;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var elected = HostMigrationContextFactory.Player(2);
+                var local = HostMigrationContextFactory.Player(5);
+                adapter.retryFailedTransfers = true;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.migrationAborted += reason => abort = reason;
+                rig.orchestrator.networkTransitionOverride = (_, token) =>
+                {
+                    tries++;
+                    return NeverConnects(token);
+                };
+                LoseHost(rig, adapter, local, host, elected);
+                for (int i = 0; i < 60 && tries == 0; i++)
+                {
+                    UnityEditor.EditorApplication.QueuePlayerLoopUpdate();
+                    yield return null;
+                }
+                Assert.AreEqual(1, tries);
+
+                rig.orchestrator.RecordClientDisconnected(new ClientDisconnectInfo(new Connection(1),
+                    DisconnectReason.ServerRequest, false, true));
+                yield return WaitFrames(10);
+
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+                Assert.AreEqual(1, tries, "A kicked player must not come back or host the match.");
+                Assert.IsNull(failure);
+                Assert.IsNotNull(abort);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator HostLostBetweenCommitAndAuthorization_RecoversWithoutADeadline()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            string failure = null;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                rig.orchestrator.migrationTimeoutSeconds = 0.5f;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.networkTransitionOverride = (_, _) =>
+                    Task.FromResult(HostMigrationTransitionOutcome.Success("hosting"));
+                SeedClientWaitingForCommit(rig, adapter, local, host, local);
+                adapter.promotionPreparationFailure = null;
+                // The relay can take longer than the ordinary deadline to let go of the old host.
+                adapter.promotionPreparationWaitSeconds = 1f;
+
+                rig.orchestrator.RecordHandoffCommit(new HostMigrationHandoffCommit(42, host, local, 5));
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.Timeout, false);
+                yield return WaitUntilDone(rig);
+
+                Assert.IsNull(failure);
+                Assert.AreEqual(local, rig.orchestrator.currentHostPlayer);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void DirectEndpointAdapter_StopsTheLeavingHostRightAway()
+        {
+            var adapter = ScriptableObject.CreateInstance<DirectEndpointHostMigrationTransportAdapter>();
+            try
+            {
+                Assert.IsFalse(adapter.keepsLeavingHostServerUntilClaimed);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+            }
+        }
+
+        private static IEnumerator WaitUntilDone(OrchestratorRig rig, float seconds = 6f)
+        {
+            var until = Time.realtimeSinceStartup + seconds;
             while (rig.orchestrator.isMigrating && Time.realtimeSinceStartup < until)
             {
                 // An idle editor does not advance coroutines.
