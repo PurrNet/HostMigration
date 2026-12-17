@@ -1,3 +1,11 @@
+# [1.0.0-preview.11](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.10...v1.0.0-preview.11) (2026-12-17)
+
+
+### Bug Fixes
+
+* abandoned relay migrations no longer leave an entry behind ([8c0c379](https://github.com/PurrNet/HostMigration/commit/8c0c379803d9073d753743116f5cae6a238c7284))
+* UDP and Steam players return to a host that is still there, and elect the next player when one never comes up ([07f1c6f](https://github.com/PurrNet/HostMigration/commit/07f1c6fe9354b4f950128c44f54080bd7f633cad))
+
 # [1.0.0-preview.10](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.9...v1.0.0-preview.10) (2026-12-17)
 
 
