@@ -7,7 +7,7 @@ player becomes the new host, gives a transport adapter a chance to prepare the r
 The package does not replicate game state. What survives a migration is what PurrNet and your packages keep on the
 promoted peer.
 
-This package requires PurrNet `1.26.0` or newer: it uses `onClientDisconnected`, `ClientDisconnectInfo.wasKicked`,
+This package requires PurrNet `1.27.0-beta.5` or newer (before it, a second handoff over the relay fails): it uses `onClientDisconnected`, `ClientDisconnectInfo.wasKicked`,
 `keepClientStateOnFailedHostMigration`, the promoted-host roster, `IHostMigrationPeerEndpointTransport` and
 `PurrTransport.ClaimHostMigrationAsync`.
 
