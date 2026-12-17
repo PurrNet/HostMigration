@@ -1,3 +1,12 @@
+# [1.0.0-preview.12](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.11...v1.0.0-preview.12) (2026-12-17)
+
+
+### Bug Fixes
+
+* leaving or being kicked ends a running migration, and an elected player that cannot host makes way for the next ([8df3621](https://github.com/PurrNet/HostMigration/commit/8df3621a7cc7ded5be6f1db5bd61eddc3bf620a9))
+* relay migrations survive refused authorizations, failed room reads and slow direct connections ([7bc0d65](https://github.com/PurrNet/HostMigration/commit/7bc0d65d4ba7d1241951c614ae4139c6430bbebc))
+* require PurrNet 1.27.0-beta.10 ([0aa618d](https://github.com/PurrNet/HostMigration/commit/0aa618dcbaac073661942ee9a058d40cc5898569))
+
 # [1.0.0-preview.11](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.10...v1.0.0-preview.11) (2026-12-17)
 
 
