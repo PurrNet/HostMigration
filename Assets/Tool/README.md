@@ -7,7 +7,7 @@ player becomes the new host, gives a transport adapter a chance to prepare the r
 The package does not replicate game state. What survives a migration is what PurrNet and your packages keep on the
 promoted peer.
 
-Needs PurrNet `1.27.0-beta.5` or newer.
+Needs PurrNet `1.27.0-beta.6` or newer.
 
 ## Basic setup
 
@@ -27,10 +27,9 @@ PurrNet settings that matter:
 
 - `NetworkRules > Host Migration Rules > Migrate As Host`: the promoted peer also starts its client, so it keeps
   playing as server plus client.
-- `NetworkRules > Host Migration Rules > Share Player Cookies With Peers`: the host includes reconnect cookies in
-  the player snapshots, so the promoted host recognises returning players and their `PlayerID`s survive the move.
-  Without it, players reconnect as new players.
-  It also lets a modified client take over another player's identity, so only use it where you trust the players.
+- `NetworkRules > Host Migration Rules > Share Player Cookies With Peers`: the host includes a hash of each
+  player's reconnect cookie in the player snapshots, so the promoted host recognises returning players and their
+  `PlayerID`s survive the move. Without it, players reconnect as new players.
 
 ## What happens during a migration
 
@@ -44,7 +43,8 @@ When migration starts, the orchestrator builds a `HostMigrationPlan` from the ca
 - If the local player is selected, it prepares promotion and calls `PromoteToServer()`. Success means the local
   server reached `Connected`.
 - If another player is selected, it prepares transfer and calls `TransferToNewServer()`. Success means the client
-  is `Connected` again with a ready local player.
+  is `Connected` again with a ready local player. `migrationCompleted` then names the host that server reported, which
+  can differ from the plan. `isAuthoritativeHostReconnect` is true if the old host turned out to still be there.
 - If no valid player or route can be selected, it raises `migrationFailed`.
 
 PurrNet's promotion and transfer are fire-and-forget and retry on their own. The orchestrator sets
@@ -105,7 +105,8 @@ selected player. It then sends COMMIT and stops its own client and server roles.
   `Handoff Compatibility Id`. Peers reject a mismatch before sending READY.
 - PREPARE also carries the leaving host's player roster, which becomes the expected-player list of the plan.
 - If the host disappears between READY and COMMIT, or a selected peer has COMMIT but no authorization, clients fall
-  back to ordinary unclean migration.
+  back to ordinary unclean migration. They keep the selected player if it is still there.
+- A player who leaves or is kicked before COMMIT drops out of the handoff and raises `migrationAborted`.
 
 ## Inspector buttons
 
@@ -131,12 +132,14 @@ Lost host:
 1. PurrTransport remembers the room's claim generation from the join details (`migrationGeneration`).
 2. When the host is lost, the elected peer calls `PurrTransport.ClaimHostMigrationAsync(player, generation)`. The
    relay accepts it once it has noticed the old host is gone, rotates every room secret, and the next
-   `PromoteToServer()` hosts the room. Until then the relay refuses with `host_connected`; the adapter keeps
-   retrying for about 15 seconds.
-3. If another peer claimed first, the relay refuses with `generation_mismatch`. The adapter reads the relay's winner
-   (`GetHostMigrationStateAsync()`) and this peer transfers to it instead.
+   `PromoteToServer()` hosts the room. Until then the relay refuses with `host_connected` and the adapter
+   retries. If the host is still connected after about 5 seconds, only this peer lost its connection, and it
+   reconnects to the host.
+3. If another peer claimed first, the relay refuses with `generation_mismatch` or `invalid_secret`. The adapter reads
+   the relay's winner (`GetHostMigrationStateAsync()`) and this peer transfers to it instead.
 4. Transferring peers need no relay work: `TransferToNewServer()` keeps reconnecting and PurrTransport fetches the
    new room secret on each attempt, so it gets in once the winner is hosting.
+5. If the elected player does not come up within about 12 seconds, the next player is elected and claims the room.
 
 Graceful handoff:
 
@@ -161,6 +164,10 @@ configured server port; `SteamTransport` in peer-to-peer mode reports the SteamI
 PlayerID-to-route directory to every client, including late joiners, and the selected route is applied with
 `TryPreparePeerMigrationEndpoint` before PurrNet transfers (or promotes, which listens on its own route). The
 transport keeps the meaning of the address; the package only maps players to routes.
+
+Nothing settles who hosts on these transports. A player who loses only their own connection can elect themselves and
+host an empty match, and if the elected player is gone too, the migration fails instead of trying the next one. On UDP
+the new host must be reachable on the server port, and every player learns the others' IP addresses.
 
 ### Direct endpoint adapter
 
@@ -231,7 +238,8 @@ EditMode tests live outside the shipped package under `Assets/Tests/EditMode`:
 
 The standalone process harness lives under `Assets/Tests/PlayMode`. It builds a small player, launches a host and
 clients as real OS processes, and runs either host handoffs or an unclean host loss (`-hostMigrationProcessScenario
-lost-host`, which kills the host process). It uses UDP on localhost; add `-hostMigrationProcessTransport relay` to run the
+lost-host`, which kills the host process, and with `-hostMigrationProcessKillElected` the first elected player too). It
+uses UDP on localhost; add `-hostMigrationProcessTransport relay` to run the
 same scenarios through a PurrTransport relay room:
 
 ```powershell

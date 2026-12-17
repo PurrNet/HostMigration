@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using PurrNet.Transports;
 using UnityEngine;
@@ -27,9 +28,16 @@ namespace PurrNet.HostMigration
         internal const string GenerationMismatch = "generation_mismatch";
         internal const string HostConnected = "host_connected";
         internal const string InvalidHostSecret = "invalid_host_secret";
+        internal const string InvalidSecret = "invalid_secret";
 
         // How long a lost-host claim keeps retrying while the relay still sees the old host connected.
         private const double HostConnectedRetrySeconds = 15d;
+
+        // After this long the old host is not lost, this peer's own connection was.
+        private const double ReconnectToConnectedHostSeconds = 5d;
+
+        // The relay settles who hosts, so peers that give up at different times still end up with one host.
+        internal override float transferAttemptSeconds => 12f;
 
         [SerializeField, Min(0f), Tooltip("Delay between claim attempts while the relay has not noticed the lost host.")]
         private float _claimRetryDelaySeconds = 1f;
@@ -37,12 +45,16 @@ namespace PurrNet.HostMigration
         // A later generation learned from a refused claim, per transport, until PurrTransport learns it itself.
         private readonly ConditionalWeakTable<PurrTransport, GenerationBox> _observedGenerations = new();
 
+        private readonly ConditionalWeakTable<PurrTransport, CancellationTokenSource> _claimCancellations = new();
+
         // When each migration attempt first saw host_connected.
         private readonly Dictionary<string, double> _hostConnectedSince = new();
 
         internal Func<PurrTransport, Task<MigrationJoinInfo>> stateReaderOverride;
         internal Func<PurrTransport, PlayerID, int?, string, Task<MigrationJoinInfo>> claimOverride;
         internal Func<PurrTransport, PlayerID, Task<string>> authorizeOverride;
+        internal Func<PurrTransport, Task> refreshOverride;
+        internal CancellationToken lastClaimToken;
         internal Func<PurrTransport, int?> generationOverride;
         internal Func<double> clockOverride;
 
@@ -115,9 +127,10 @@ namespace PurrNet.HostMigration
             }
 
             var code = ClassifyClaimFailure(claimTask);
-            if (code == GenerationMismatch)
+            if (code == GenerationMismatch || code == InvalidSecret)
             {
-                // Someone claimed first. If the relay names another player, transfer to it.
+                // Someone claimed first. If the relay names another player, transfer to it. The relay checks the
+                // secret before the generation, and a claim rotates it, so losing the race usually reads as a bad secret.
                 var currentTask = ReadState(transport);
                 while (!currentTask.IsCompleted)
                     yield return null;
@@ -126,16 +139,51 @@ namespace PurrNet.HostMigration
                 {
                     RecordObservedGeneration(transport, current.generation);
                     if (TryResolveRelayWinner(current, expectedGeneration.Value, context, out var winner) &&
-                        winner != plan.localPlayer)
+                        winner != plan.localPlayer && !IsGone(context, winner))
                     {
                         ForgetAttempt(context);
                         result.SucceedWithResolvedPromotedPlayer(winner);
                         yield break;
                     }
+
+                    if (code == InvalidSecret && current.generation > expectedGeneration.Value)
+                    {
+                        // Nobody to transfer to: this peer joined before the last claim. Claim again with fresh secrets.
+                        var refreshTask = Refresh(transport);
+                        while (!refreshTask.IsCompleted)
+                            yield return null;
+
+                        if (TryGetResult(refreshTask, out _, out _))
+                            code = GenerationMismatch;
+                    }
                 }
             }
-            else if (code == HostConnected && authorization == null && _claimRetryDelaySeconds > 0f)
+            else if (code == HostConnected && authorization == null)
             {
+                var currentTask = ReadState(transport);
+                while (!currentTask.IsCompleted)
+                    yield return null;
+
+                if (TryGetResult(currentTask, out var current, out _) &&
+                    TryResolveRelayWinner(current, -1, context, out var connectedHost) &&
+                    connectedHost != plan.localPlayer && !IsLostHost(context, connectedHost))
+                {
+                    ForgetAttempt(context);
+                    result.SucceedWithResolvedPromotedPlayer(connectedHost);
+                    yield break;
+                }
+
+                if (!context.isHandoffRecovery && context.hasAuthoritativeHostPlayer && context.authoritativeHostTerm > 0 &&
+                    _hostConnectedSince.TryGetValue(AttemptKey(context), out var since) &&
+                    Now() - since >= ReconnectToConnectedHostSeconds)
+                {
+                    // Only this peer lost its connection.
+                    ForgetAttempt(context);
+                    result.SucceedWithAuthoritativeHostReconnect(context.authoritativeHostPlayer,
+                        context.authoritativeHostTerm, plan.target.sessionId);
+                    yield break;
+                }
+
                 // The relay has not noticed the host loss yet; space out the retries.
                 var until = Now() + _claimRetryDelaySeconds;
                 while (Now() < until)
@@ -197,8 +245,26 @@ namespace PurrNet.HostMigration
 
         public override void CancelPreparation(HostMigrationPlan plan, HostMigrationContext context)
         {
-            if (TryGetPurrTransport(context, out var transport))
-                transport.CancelPreparedHostMigration();
+            if (!TryGetPurrTransport(context, out var transport))
+                return;
+
+            // Otherwise a claim the relay answers later would still change the room the next StartServer opens.
+            if (_claimCancellations.TryGetValue(transport, out var cancellation))
+            {
+                _claimCancellations.Remove(transport);
+                cancellation.Cancel();
+            }
+
+            transport.CancelPreparedHostMigration();
+        }
+
+        /// <summary>
+        /// The elected player never came up. Another claim is safe: the relay refuses it if a host is there after all.
+        /// </summary>
+        public override bool ShouldRetryAfterTransitionFailure(HostMigrationPlan plan,
+            HostMigrationContext context, HostMigrationTransitionOutcome transitionResult)
+        {
+            return plan != null && plan.shouldTransfer;
         }
 
         public override bool ShouldRetryAfterPreparationFailure(HostMigrationPlan plan,
@@ -209,7 +275,7 @@ namespace PurrNet.HostMigration
             {
                 // A lost host can stay connected on the relay for a few seconds; a handoff claim with a valid
                 // authorization never gets here (see ShouldPivotCommittedHandoffAfterPreparationFailure).
-                var key = context?.migrationAttemptId ?? string.Empty;
+                var key = AttemptKey(context);
                 if (!_hostConnectedSince.TryGetValue(key, out var since))
                     _hostConnectedSince[key] = since = Now();
                 if (Now() - since < HostConnectedRetrySeconds)
@@ -243,6 +309,7 @@ namespace PurrNet.HostMigration
             switch (ParseFailureCode(failure))
             {
                 case InvalidHostSecret:
+                case InvalidSecret:
                     return false;
                 case GenerationMismatch:
                 case HostConnected:
@@ -350,7 +417,20 @@ namespace PurrNet.HostMigration
 
         private void ForgetAttempt(HostMigrationContext context)
         {
-            _hostConnectedSince.Remove(context?.migrationAttemptId ?? string.Empty);
+            _hostConnectedSince.Remove(AttemptKey(context));
+        }
+
+        private static string AttemptKey(HostMigrationContext context) => context?.migrationAttemptId ?? string.Empty;
+
+        private static bool IsLostHost(HostMigrationContext context, PlayerID player)
+        {
+            return context.hasAuthoritativeHostPlayer && context.authoritativeHostPlayer == player;
+        }
+
+        private static bool IsGone(HostMigrationContext context, PlayerID player)
+        {
+            return IsLostHost(context, player) ||
+                   (context.hasRecoveryExcludedPlayer && context.recoveryExcludedPlayer == player);
         }
 
         private double Now() => clockOverride != null ? clockOverride() : Time.realtimeSinceStartupAsDouble;
@@ -387,9 +467,25 @@ namespace PurrNet.HostMigration
         private Task<MigrationJoinInfo> Claim(PurrTransport transport, PlayerID player, int? expectedGeneration,
             string authorization)
         {
+            var cancellation = new CancellationTokenSource();
+            _claimCancellations.Remove(transport);
+            _claimCancellations.Add(transport, cancellation);
+            lastClaimToken = cancellation.Token;
+
             return Run(() => claimOverride != null
                 ? claimOverride(transport, player, expectedGeneration, authorization)
-                : transport.ClaimHostMigrationAsync(player, expectedGeneration, authorization));
+                : transport.ClaimHostMigrationAsync(player, expectedGeneration, authorization, cancellation.Token));
+        }
+
+        private Task<bool> Refresh(PurrTransport transport)
+        {
+            return Run(async () =>
+            {
+                await (refreshOverride != null
+                    ? refreshOverride(transport)
+                    : transport.RefreshHostMigrationCredentialsAsync(lastClaimToken));
+                return true;
+            });
         }
 
         private Task<string> Authorize(PurrTransport transport, PlayerID player)

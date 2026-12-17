@@ -12,7 +12,7 @@ Add this Git URL in Unity's Package Manager:
 https://github.com/PurrNet/HostMigration.git?path=/Assets/Tool#dev
 ```
 
-Needs PurrNet `1.27.0-beta.5` or newer.
+Needs PurrNet `1.27.0-beta.6` or newer.
 
 ## Setup
 
@@ -31,7 +31,8 @@ orchestrator.BeginHostHandoff();
 
 - The new host can only keep what it already had. Anything hidden from that player is lost.
 - Kicked players don't migrate.
-- **Share Player Cookies With Peers** lets a cheater take over another player's identity. Only use it where you trust the players.
+- On UDP and Steam, a player who loses only their own connection can end up hosting an empty match. The relay prevents this.
+- On UDP, players can see each other's IP addresses, and the new host has to be reachable (open port).
 
 See the [full guide](Assets/Tool/README.md) for events, custom host selection and other transports.
 

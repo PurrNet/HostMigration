@@ -326,6 +326,13 @@ namespace PurrNet.HostMigration
         }
 
         /// <summary>
+        /// How long a transfer waits for the elected host to come up before it fails, so another player can be
+        /// elected. 0 waits for the whole migration timeout. Only safe where the transport settles who hosts: without
+        /// that, peers that give up at different times would start separate sessions.
+        /// </summary>
+        internal virtual float transferAttemptSeconds => 0f;
+
+        /// <summary>
         /// Returns true for transient preparation failures that can safely be resolved again
         /// with the same migration-attempt correlation ID. Ordinary recovery remains under the
         /// configured deadline; irreversible distributed recovery may continue beyond it.
@@ -437,17 +444,19 @@ namespace PurrNet.HostMigration
         private bool TryCreateDirectTarget(HostMigrationContext context,
             PlayerID promotedPlayer, out HostMigrationTarget target)
         {
-            if (TryCreateProviderTarget(context, promotedPlayer, out target))
+            var hasProviderTarget = TryCreateProviderTarget(context, promotedPlayer, out target);
+            if (hasProviderTarget && target.hasDirectEndpoint)
                 return true;
 
-            if (context != null && context.TryGetTransportTarget(promotedPlayer, out target) &&
-                string.Equals(target.provider, "direct", System.StringComparison.Ordinal))
+            // The provider only knows the session: use the endpoint the host advertised for this player.
+            if (context != null && context.TryGetTransportTarget(promotedPlayer, out var advertised) &&
+                string.Equals(advertised.provider, "direct", System.StringComparison.Ordinal))
+            {
+                target = hasProviderTarget ? advertised.WithSessionId(target.sessionId) : advertised;
                 return true;
+            }
 
-            target = string.IsNullOrWhiteSpace(context?.sessionId)
-                ? default
-                : new HostMigrationTarget("direct", null, 0, context.sessionId);
-            return target.isValid;
+            return hasProviderTarget;
         }
 
         private bool TryCreateProviderTarget(HostMigrationContext context,

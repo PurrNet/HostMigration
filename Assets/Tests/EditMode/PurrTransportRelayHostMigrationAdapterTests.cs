@@ -129,6 +129,125 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [Test]
+        public void LosingTheClaimRaceTransfersToTheWinner_WhenTheRelayAlreadyRotatedTheSecret()
+        {
+            using var rig = RelayRig.Create();
+            rig.adapter.generationOverride = _ => 1;
+            // The relay checks the secret before the generation, and the winner's claim rotated it.
+            rig.adapter.claimOverride = (_, _, _, _) =>
+                Task.FromException<MigrationJoinInfo>(new RelayMigrationRejectedException("invalid_secret",
+                    "Invalid migration secret: not a secret of this room"));
+            rig.adapter.stateReaderOverride = _ => Task.FromResult(State(2, PurrTransport.RelayPlayerId(Other)));
+
+            var result = rig.Promote(rig.context);
+
+            Assert.IsTrue(result.succeeded, result.failure);
+            Assert.AreEqual(Other, result.resolvedPromotedPlayer);
+        }
+
+        [Test]
+        public void OutdatedSecretIsRefreshedBeforeTheNextClaim([Values("1", "2", "3")] string lastWinner)
+        {
+            // Player 1 is the host that was just lost, 2 is this player (its claim landed but the answer did not),
+            // and 3 won an earlier round and never came up.
+            using var rig = RelayRig.Create();
+            var refreshes = 0;
+            rig.adapter.generationOverride = _ => 1 + refreshes;
+            rig.adapter.refreshOverride = _ =>
+            {
+                refreshes++;
+                return Task.CompletedTask;
+            };
+            rig.adapter.claimOverride = (_, player, _, _) => refreshes == 0
+                ? Task.FromException<MigrationJoinInfo>(new RelayMigrationRejectedException("invalid_secret",
+                    "Invalid migration secret: not a secret of this room"))
+                : Task.FromResult(State(3, PurrTransport.RelayPlayerId(player)));
+            rig.adapter.stateReaderOverride = _ => Task.FromResult(State(2, lastWinner));
+            var context = rig.LostHostContext();
+
+            var first = rig.Promote(context);
+            Assert.IsFalse(first.succeeded);
+            Assert.AreEqual(1, refreshes);
+            Assert.IsTrue(rig.adapter.ShouldRetryAfterPreparationFailure(null, context, first.failure), first.failure);
+            Assert.IsTrue(rig.Promote(context).succeeded);
+        }
+
+        [Test]
+        public void HostStillConnected_FollowsWhoeverTheRelaySaysItIs([Values(true, false)] bool anotherPlayerWon)
+        {
+            using var rig = RelayRig.Create();
+            var now = 100d;
+            rig.adapter.clockOverride = () => now;
+            rig.adapter.generationOverride = _ => 1;
+            rig.adapter.claimOverride = (_, _, _, _) =>
+                Task.FromException<MigrationJoinInfo>(new RelayMigrationRejectedException("host_connected", "host is here"));
+            rig.adapter.stateReaderOverride = _ =>
+                Task.FromResult(anotherPlayerWon ? State(1, "4") : State(1, "1"));
+            var context = rig.LostHostContext();
+
+            var result = rig.Promote(context);
+            if (!anotherPlayerWon)
+            {
+                // The relay may just be slow to notice a lost host. After a while the host must still be there.
+                Assert.IsFalse(result.succeeded);
+                Assert.IsTrue(rig.adapter.ShouldRetryAfterPreparationFailure(null, context, result.failure));
+                now += 6d;
+                result = rig.Promote(context);
+                Assert.IsTrue(result.isAuthoritativeHostReconnect);
+                Assert.AreEqual(4u, result.resolvedHostTerm);
+            }
+
+            Assert.IsTrue(result.succeeded, result.failure);
+            Assert.AreEqual(HostMigrationContextFactory.Player(anotherPlayerWon ? 4u : 1u), result.resolvedPromotedPlayer);
+        }
+
+        [Test]
+        public void CancellingThePreparationCancelsTheClaim()
+        {
+            using var rig = RelayRig.Create();
+            rig.adapter.generationOverride = _ => 1;
+            rig.adapter.claimOverride = (_, _, _, _) => new TaskCompletionSource<MigrationJoinInfo>().Task;
+            var plan = new HostMigrationPlan(HostMigrationDecision.PromoteToServer, Local, Local,
+                default, rig.adapter, "test");
+
+            var preparation = rig.adapter.PreparePromotion(plan, rig.context, new HostMigrationPreparationResult());
+            Assert.IsTrue(preparation.MoveNext());
+            Assert.IsFalse(rig.adapter.lastClaimToken.IsCancellationRequested);
+            rig.adapter.CancelPreparation(plan, rig.context);
+
+            Assert.IsTrue(rig.adapter.lastClaimToken.IsCancellationRequested);
+        }
+
+        [Test]
+        public void OnlyAFailedTransferTriesTheNextPlayer()
+        {
+            using var rig = RelayRig.Create();
+            var transfer = new HostMigrationPlan(HostMigrationDecision.TransferToServer, Local, Other, default, rig.adapter, "test");
+            var promotion = new HostMigrationPlan(HostMigrationDecision.PromoteToServer, Local, Local, default, rig.adapter, "test");
+            var failed = HostMigrationTransitionOutcome.Failure("nobody there");
+
+            Assert.IsTrue(rig.adapter.ShouldRetryAfterTransitionFailure(transfer, rig.context, failed));
+            Assert.IsFalse(rig.adapter.ShouldRetryAfterTransitionFailure(promotion, rig.context, failed));
+            Assert.Greater(rig.adapter.transferAttemptSeconds, 0f);
+        }
+
+        [Test]
+        public void InvalidSecretWithoutAWinnerStaysAFailure()
+        {
+            using var rig = RelayRig.Create();
+            rig.adapter.generationOverride = _ => 1;
+            rig.adapter.claimOverride = (_, _, _, _) =>
+                Task.FromException<MigrationJoinInfo>(new RelayMigrationRejectedException("invalid_secret",
+                    "Invalid migration secret: not a secret of this room"));
+            rig.adapter.stateReaderOverride = _ => Task.FromResult(State(1, null));
+
+            var result = rig.Promote(rig.context);
+
+            Assert.IsFalse(result.succeeded);
+            Assert.IsFalse(rig.adapter.ShouldRetryAfterPreparationFailure(null, rig.context, result.failure));
+        }
+
+        [Test]
         public void OldRelayMismatchMessageAlsoTransfersAndRetriesUseTheNewGeneration()
         {
             using var rig = RelayRig.Create();
@@ -281,9 +400,20 @@ namespace PurrNet.HostMigration.Tests
                 rig.manager.transport = transport;
                 rig.adapter = ScriptableObject.CreateInstance<PurrTransportRelayHostMigrationAdapter>();
                 rig.adapter.claimRetryDelaySeconds = 0f;
+                // Never the real relay.
+                rig.adapter.stateReaderOverride = _ => Task.FromResult(State(1, null));
                 rig.context = new HostMigrationContext(rig.manager, Local, true, new[] { Local, Other }, false,
                     ConnectionState.Disconnected, ConnectionState.Disconnected, migrationAttemptId: "attempt-1");
                 return rig;
+            }
+
+            public HostMigrationContext LostHostContext()
+            {
+                return new HostMigrationContext(manager, Local, true, new[] { Local }, false,
+                    ConnectionState.Disconnected, ConnectionState.Disconnected,
+                    authoritativeHostPlayer: HostMigrationContextFactory.Player(1), hasAuthoritativeHostPlayer: true,
+                    migrationAttemptId: "attempt-3", recoveryExcludedPlayer: Other, hasRecoveryExcludedPlayer: true,
+                    authoritativeHostTerm: 4);
             }
 
             public HostMigrationContext HandoffContext(string grant)

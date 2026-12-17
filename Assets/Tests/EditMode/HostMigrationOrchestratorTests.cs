@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading.Tasks;
 using NUnit.Framework;
 using PurrNet.Transports;
 using UnityEngine;
@@ -652,6 +653,36 @@ namespace PurrNet.HostMigration.Tests
             finally
             {
                 rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void DirectTransferUsesTheAdvertisedEndpoint_WhenTheSessionIsKnown()
+        {
+            var adapter = ScriptableObject.CreateInstance<DirectEndpointHostMigrationTransportAdapter>();
+            try
+            {
+                var localPlayer = HostMigrationContextFactory.Player(5);
+                var promotedPlayer = HostMigrationContextFactory.Player(2);
+                var context = new HostMigrationContext(null, localPlayer, true,
+                    new[] { promotedPlayer, localPlayer }, false,
+                    ConnectionState.Disconnected, ConnectionState.Disconnected,
+                    sessionId: "session-1",
+                    transportTargets: new[]
+                    {
+                        new HostMigrationTransportTargetRecord(promotedPlayer,
+                            new HostMigrationTarget("direct", "10.0.0.2", 9002, "session-1"))
+                    });
+
+                Assert.IsTrue(adapter.TryCreateTransferTarget(context, promotedPlayer,
+                    out var target, out var failure), failure);
+                Assert.AreEqual("10.0.0.2", target.address);
+                Assert.AreEqual(9002, target.port);
+                Assert.AreEqual("session-1", target.sessionId);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
             }
         }
 
@@ -2421,6 +2452,18 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [Test]
+        public void PublicSceneStillLoadingOnTheHostBlocksNomination()
+        {
+            PurrNet.Modules.PendingSceneOperation Loading(bool isPublic) => new()
+            {
+                settings = new PurrNet.Modules.PurrSceneSettings { isPublic = isPublic }
+            };
+
+            Assert.IsTrue(HostMigrationOrchestrator.IsLoadingPublicScene(new[] { Loading(false), Loading(true) }));
+            Assert.IsFalse(HostMigrationOrchestrator.IsLoadingPublicScene(new[] { Loading(false) }));
+        }
+
+        [Test]
         public void ServerSideHandoffMessageIsIgnored()
         {
             var rig = OrchestratorRig.Create();
@@ -3379,7 +3422,17 @@ namespace PurrNet.HostMigration.Tests
             public int cancelPreparationCount;
             public int promotionPreparationCount;
             public int transferPreparationCount;
+            public bool retryFailedTransfers;
+            public float giveUpTransferAfterSeconds;
             public HostMigrationContext lastPromotionContext;
+
+            internal override float transferAttemptSeconds => giveUpTransferAfterSeconds;
+
+            public override bool ShouldRetryAfterTransitionFailure(HostMigrationPlan plan,
+                HostMigrationContext context, HostMigrationTransitionOutcome transitionResult)
+            {
+                return retryFailedTransfers && plan.shouldTransfer;
+            }
 
             public override bool CanHandle(HostMigrationContext context)
             {
@@ -3590,6 +3643,367 @@ namespace PurrNet.HostMigration.Tests
             }
         }
 
+        private static IEnumerator WaitFrames(int frames)
+        {
+            for (int i = 0; i < frames; i++)
+                yield return null;
+        }
+
+        private static void SeedClientWaitingForCommit(OrchestratorRig rig, ConfigurableAdapter adapter,
+            PlayerID local, PlayerID host, PlayerID nominee)
+        {
+            adapter.promotionPreparationFailure = "promotion blocked";
+            rig.orchestrator.transportAdapter = adapter;
+            rig.orchestrator.RecordLocalPlayer(local);
+            rig.orchestrator.RecordPlayerJoined(host);
+            if (nominee != local)
+                rig.orchestrator.RecordPlayerJoined(nominee);
+            rig.orchestrator.RecordCurrentHost(host, 4);
+            rig.orchestrator.RecordHandoffMessage(host,
+                new HostMigrationHandoffRequest(42, host, nominee, 5, true), false);
+            Assert.IsTrue(rig.orchestrator.isMigrating);
+        }
+
+        [UnityTest]
+        public IEnumerator HostCrashBeforeCommit_ElectsAgain_WhenTheNomineeWentWithIt()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                var nominee = HostMigrationContextFactory.Player(4);
+                SeedClientWaitingForCommit(rig, adapter, local, host, nominee);
+
+                rig.orchestrator.RecordPlayerLeft(nominee);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.Timeout, false);
+                yield return WaitFrames(5);
+
+                Assert.AreEqual(1, adapter.promotionPreparationCount,
+                    "The running migration must elect a remaining player instead of following the abandoned nomination.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator LeavingBeforeCommit_EndsTheHandoff([Values(true, false)] bool kicked)
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            string failure = null;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                SeedClientWaitingForCommit(rig, adapter, local, host, local);
+
+                rig.orchestrator.RecordClientDisconnected(new ClientDisconnectInfo(new Connection(1),
+                    kicked ? DisconnectReason.ServerRequest : DisconnectReason.ClientRequest, !kicked, kicked));
+                yield return WaitFrames(5);
+
+                Assert.AreEqual(0, adapter.promotionPreparationCount, "A player who left must not take over the match.");
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+                Assert.IsNull(failure, "Leaving is not a failed migration.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void Disable_StopsPurrNetFromKeepingClientStateForARetry()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                SeedClientWaitingForCommit(rig, adapter, local, host, local);
+                // What a running PurrNet transition sets. Its rollback reads this a frame after the cancel.
+                rig.networkManager.keepClientStateOnFailedHostMigration = true;
+                typeof(NetworkManager).GetProperty(nameof(NetworkManager.isPromotingToServer))!
+                    .SetValue(rig.networkManager, true);
+
+                rig.Disable();
+
+                Assert.IsFalse(rig.networkManager.keepClientStateOnFailedHostMigration);
+                Assert.IsFalse(rig.networkManager.isClientStatePreservedForHostMigration);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator FailedManualMigration_ReleasesTheClientStatePurrNetKept()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            try
+            {
+                adapter.promotionPreparationFailure = "promotion blocked";
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.RecordLocalPlayer(HostMigrationContextFactory.Player(2));
+                // PurrNet keeps it when a transition fails, whether or not the orchestrator asked.
+                rig.networkManager.PreserveClientStateForHostMigration();
+
+                rig.orchestrator.BeginMigration();
+                yield return WaitFrames(5);
+
+                Assert.IsFalse(rig.orchestrator.isMigrating);
+                Assert.IsFalse(rig.networkManager.isClientStatePreservedForHostMigration);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator HostCrashBeforeCommit_KeepsTheNominee_WhileItIsStillHere()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                var nominee = HostMigrationContextFactory.Player(4);
+                adapter.transferPreparationFailure = "transfer blocked";
+                SeedClientWaitingForCommit(rig, adapter, local, host, nominee);
+
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.Timeout, false);
+                Assert.IsTrue(rig.orchestrator.TryCreatePlan(out var plan));
+                Assert.AreEqual(nominee, plan.promotedPlayer,
+                    "A peer that saw COMMIT follows the nominee, so one that did not must as well.");
+                yield return WaitFrames(5);
+
+                Assert.AreEqual(0, adapter.promotionPreparationCount);
+                Assert.AreEqual(1, adapter.transferPreparationCount);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void DeactivatedAfterCommit_CanMigrateAgainOnceReactivated()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            string failure = null;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                SeedClientWaitingForCommit(rig, adapter, local, host, local);
+                rig.orchestrator.RecordHandoffCommit(new HostMigrationHandoffCommit(42, host, local, 5));
+
+                rig.orchestrator.gameObject.SetActive(false);
+                rig.Disable();
+                rig.orchestrator.gameObject.SetActive(true);
+                rig.Enable();
+
+                Assert.IsFalse(rig.orchestrator.isMigrating, "Unity stopped the coroutine, so nothing can finish it.");
+                Assert.IsNotNull(failure);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [Test]
+        public void LowestPlayerIdStrategyAsset_SkipsTheLeavingHost()
+        {
+            var rig = OrchestratorRig.Create();
+            var strategy = ScriptableObject.CreateInstance<LowestPlayerIdHostMigrationStrategy>();
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                rig.orchestrator.strategy = strategy;
+                rig.orchestrator.RecordLocalPlayer(host);
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(2));
+                rig.orchestrator.RecordPlayerJoined(HostMigrationContextFactory.Player(3));
+                rig.orchestrator.RecordCurrentHost(host);
+
+                Assert.IsTrue(rig.orchestrator.TryCreateHostHandoffPlan(out var plan));
+                Assert.AreEqual(HostMigrationContextFactory.Player(2), plan.promotedPlayer);
+            }
+            finally
+            {
+                Object.DestroyImmediate(strategy);
+                rig.Destroy();
+            }
+        }
+
+        private static void LoseHost(OrchestratorRig rig, HostMigrationTransportAdapter adapter,
+            PlayerID local, PlayerID host, PlayerID other)
+        {
+            rig.orchestrator.transportAdapter = adapter;
+            rig.orchestrator.migrationDelaySeconds = 0f;
+            rig.orchestrator.RecordLocalPlayer(local);
+            rig.orchestrator.RecordPlayerJoined(host);
+            rig.orchestrator.RecordPlayerJoined(other);
+            rig.orchestrator.RecordCurrentHost(host, 4);
+            rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+            rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.Timeout, false);
+        }
+
+        private static IEnumerator WaitUntilDone(OrchestratorRig rig)
+        {
+            var until = Time.realtimeSinceStartup + 6f;
+            while (rig.orchestrator.isMigrating && Time.realtimeSinceStartup < until)
+            {
+                // An idle editor does not advance coroutines.
+                UnityEditor.EditorApplication.QueuePlayerLoopUpdate();
+                yield return null;
+            }
+
+            Assert.IsFalse(rig.orchestrator.isMigrating);
+        }
+
+        [UnityTest]
+        public IEnumerator Transfer_TakesTheHostFromTheServerItReached(
+            [Values("old host", "another winner", "late answer")] string answer)
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            HostMigrationPlan completed = null;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var elected = HostMigrationContextFactory.Player(2);
+                var local = HostMigrationContextFactory.Player(5);
+                var answered = answer == "old host" ? host : HostMigrationContextFactory.Player(3);
+                var term = answer == "old host" ? 4u : 5u;
+                rig.orchestrator.migrationCompleted += plan => completed = plan;
+                rig.orchestrator.networkTransitionOverride = (plan, _) =>
+                {
+                    Assert.AreEqual(elected, plan.promotedPlayer);
+                    if (answer != "late answer")
+                        rig.orchestrator.RecordCurrentHost(answered, term);
+                    return Task.FromResult(HostMigrationTransitionOutcome.Success("connected"));
+                };
+                LoseHost(rig, adapter, local, host, elected);
+
+                if (answer == "late answer")
+                {
+                    yield return WaitFrames(5);
+                    rig.orchestrator.RecordCurrentHost(answered, term);
+                }
+
+                yield return WaitUntilDone(rig);
+
+                Assert.IsNotNull(completed);
+                Assert.AreEqual(answered, completed.promotedPlayer);
+                Assert.AreEqual(term, completed.hostTerm);
+                Assert.AreEqual(answer == "old host", completed.isAuthoritativeHostReconnect);
+                Assert.AreEqual(answered, rig.orchestrator.currentHostPlayer);
+                Assert.AreEqual(term, rig.orchestrator.currentHostTerm);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Handoff_ReachingTheLeavingHostAgain_StillGoesToTheNominee()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var tried = new List<PlayerID>();
+            HostMigrationPlan completed = null;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                var nominee = HostMigrationContextFactory.Player(4);
+                adapter.retryFailedTransfers = true;
+                adapter.giveUpTransferAfterSeconds = 0.2f;
+                rig.orchestrator.migrationCompleted += plan => completed = plan;
+                rig.orchestrator.networkTransitionOverride = (plan, _) =>
+                {
+                    tried.Add(plan.promotedPlayer);
+                    // The nominee had not claimed the room yet on the first try, so it still led to the old host.
+                    rig.orchestrator.RecordCurrentHost(tried.Count == 1 ? host : nominee, tried.Count == 1 ? 4u : 5u);
+                    return Task.FromResult(HostMigrationTransitionOutcome.Success("connected"));
+                };
+                SeedClientWaitingForCommit(rig, adapter, local, host, nominee);
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordHandoffCommit(new HostMigrationHandoffCommit(42, host, nominee, 5));
+
+                yield return WaitUntilDone(rig);
+
+                CollectionAssert.AreEqual(new[] { nominee, nominee }, tried);
+                Assert.AreEqual(nominee, completed?.promotedPlayer);
+                Assert.AreEqual(nominee, rig.orchestrator.currentHostPlayer);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ElectedPlayerNeverComesUp_ElectsTheNextOne()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var tried = new List<PlayerID>();
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var elected = HostMigrationContextFactory.Player(2);
+                var local = HostMigrationContextFactory.Player(5);
+                adapter.retryFailedTransfers = true;
+                adapter.giveUpTransferAfterSeconds = 0.1f;
+                rig.orchestrator.migrationTimeoutSeconds = 3f;
+                rig.orchestrator.networkTransitionOverride = (plan, token) =>
+                {
+                    tried.Add(plan.promotedPlayer);
+                    if (plan.shouldPromote)
+                        return Task.FromResult(HostMigrationTransitionOutcome.Success("hosting"));
+
+                    var never = new TaskCompletionSource<HostMigrationTransitionOutcome>();
+                    token.Register(() => never.TrySetResult(new HostMigrationTransitionOutcome(
+                        HostMigrationTransitionStatus.Cancelled, "cancelled")));
+                    return never.Task;
+                };
+                LoseHost(rig, adapter, local, host, elected);
+
+                yield return WaitUntilDone(rig);
+
+                CollectionAssert.AreEqual(new[] { elected, local }, tried);
+                Assert.AreEqual(local, rig.orchestrator.currentHostPlayer);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
         private sealed class OrchestratorRig
         {
             private readonly GameObject _gameObject;
@@ -3635,6 +4049,14 @@ namespace PurrNet.HostMigration.Tests
             public void Disable()
             {
                 var method = typeof(HostMigrationOrchestrator).GetMethod("OnDisable",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                Assert.IsNotNull(method);
+                method.Invoke(orchestrator, null);
+            }
+
+            public void Enable()
+            {
+                var method = typeof(HostMigrationOrchestrator).GetMethod("OnEnable",
                     BindingFlags.Instance | BindingFlags.NonPublic);
                 Assert.IsNotNull(method);
                 method.Invoke(orchestrator, null);
