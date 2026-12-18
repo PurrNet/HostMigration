@@ -230,6 +230,9 @@ wait a little longer each time, up to a second.
 - The host sees every player's reconnect cookie when they log in, as in any PurrNet game. Peers only ever get a hash
   of it, but a player who hosted once keeps the cookies it saw, and could later reuse one to come back as that
   player. If players must not trust each other, use an authenticator instead of plain cookies.
+- On the relay, once the host is gone, anyone who can join the room can claim it. Players only follow a winner from
+  their own roster, so an outsider who wins the claim cannot take the match over, but the migration then fails with
+  `migrationFailed`.
 - On UDP and Steam, a migration points the transport at the new host. After the match, set the address and port
   again before a fresh `StartClient()`; the transport does not go back to the inspector values.
 - `CompositeTransport` is not supported: no adapter recognises it, and the first host loss fails. Use the relay, UDP
