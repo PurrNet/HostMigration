@@ -38,6 +38,10 @@ namespace PurrNet.HostMigration
         // The relay settles who hosts, so peers that give up at different times still end up with one host.
         internal override float transferAttemptSeconds => 12f;
 
+        // An elected player that stalls gives up before the others give up on it, then claims again: a lost claim
+        // names the player that took the room meanwhile, and it transfers there instead of failing.
+        internal override float promotionAttemptSeconds => 10f;
+
         // The relay let this peer in and it is trying a direct connection, which ends on the relay at the latest.
         internal override bool IsReachingHost(HostMigrationContext context)
         {
@@ -52,6 +56,9 @@ namespace PurrNet.HostMigration
         private readonly ConditionalWeakTable<PurrTransport, GenerationBox> _observedGenerations = new();
 
         private readonly ConditionalWeakTable<PurrTransport, CancellationTokenSource> _claimCancellations = new();
+
+        // Transports whose credential refresh failed for a moment; the next claim refreshes first.
+        private readonly ConditionalWeakTable<PurrTransport, object> _pendingRefreshes = new();
 
         // When the latest migration attempt first saw host_connected, per transport.
         private readonly ConditionalWeakTable<PurrTransport, HostConnectedAttempt> _hostConnectedAttempts = new();
@@ -108,6 +115,24 @@ namespace PurrNet.HostMigration
             }
 
             var authorization = GetHandoffAuthorization(context);
+
+            if (_pendingRefreshes.TryGetValue(transport, out _))
+            {
+                var refreshTask = Refresh(transport);
+                while (!refreshTask.IsCompleted)
+                    yield return null;
+
+                if (!TryGetResult(refreshTask, out _, out var refreshFailure))
+                {
+                    if (!IsTransientRelayFailure(refreshFailure))
+                        _pendingRefreshes.Remove(transport);
+                    result.Fail("PurrTransport relay migration could not refresh its room credentials: " +
+                                refreshFailure);
+                    yield break;
+                }
+
+                _pendingRefreshes.Remove(transport);
+            }
 
             var expectedGeneration = GetGeneration(transport);
             if (!expectedGeneration.HasValue)
@@ -190,8 +215,17 @@ namespace PurrNet.HostMigration
                     while (!refreshTask.IsCompleted)
                         yield return null;
 
-                    if (TryGetResult(refreshTask, out _, out _))
+                    if (TryGetResult(refreshTask, out _, out var refreshFailure))
                         code = GenerationMismatch;
+                    else if (IsTransientRelayFailure(refreshFailure))
+                    {
+                        // The next attempt refreshes first: by then the generation is known, and the stale secret
+                        // alone would read as a wrong one.
+                        _pendingRefreshes.AddOrUpdate(transport, new object());
+                        result.Fail("PurrTransport relay migration could not refresh its room credentials: " +
+                                    refreshFailure);
+                        yield break;
+                    }
                 }
             }
             else if (code == HostConnected && authorization == null)
@@ -372,35 +406,39 @@ namespace PurrNet.HostMigration
 
         /// <summary>
         /// Reads who won the room after <paramref name="expectedGeneration"/>. Only a later generation with a
-        /// promoted player that is a human player id counts.
+        /// promoted player that is a human player of this match counts.
         /// </summary>
         internal static bool TryResolveRelayWinner(MigrationJoinInfo state, int expectedGeneration,
             HostMigrationContext context, out PlayerID winner)
         {
             winner = default;
-            if (state.generation <= expectedGeneration ||
+            if (context == null || state.generation <= expectedGeneration ||
                 !ulong.TryParse(state.promotedPlayerId, out var id) || id == 0)
                 return false;
 
-            if (context != null)
+            for (int i = 0; i < context.players.Count; i++)
             {
-                for (int i = 0; i < context.players.Count; i++)
-                {
-                    var player = context.players[i];
-                    if (PurrTransport.RelayPlayerId(player) != state.promotedPlayerId)
-                        continue;
+                var player = context.players[i];
+                if (PurrTransport.RelayPlayerId(player) != state.promotedPlayerId)
+                    continue;
 
-                    if (player.isBot)
-                        return false;
+                if (player.isBot)
+                    return false;
 
-                    winner = player;
-                    return true;
-                }
+                winner = player;
+                return true;
             }
 
-            // The winner may be missing from a divergent local snapshot; the relay is authoritative.
-            winner = new PlayerID(id, false);
-            return true;
+            if (context.hasAuthoritativeHostPlayer &&
+                PurrTransport.RelayPlayerId(context.authoritativeHostPlayer) == state.promotedPlayerId)
+            {
+                winner = context.authoritativeHostPlayer;
+                return true;
+            }
+
+            // The room's join credentials are enough to claim it, so the winner may not be in this match at all.
+            // Following it would hand the match to them; the claim fails instead.
+            return false;
         }
 
         internal static string ParseFailureCode(string failure)
