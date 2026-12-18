@@ -217,6 +217,13 @@ namespace PurrNet.HostMigration
         /// </summary>
         public virtual bool keepsLeavingHostServerUntilClaimed => true;
 
+        /// <summary>
+        /// Whether a player in a browser (WebGL) can host through this adapter. A browser cannot accept connections,
+        /// so it can host only when the transport routes every connection through a relay. When false, browser
+        /// players are never elected.
+        /// </summary>
+        public virtual bool canHostFromBrowser => false;
+
         public abstract bool CanHandle(HostMigrationContext context);
 
         public abstract bool TryCreatePromotionTarget(HostMigrationContext context,

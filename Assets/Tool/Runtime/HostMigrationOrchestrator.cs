@@ -45,10 +45,21 @@ namespace PurrNet.HostMigration
                                  "PREPARE/READY. Leave empty for protocol-only best-effort compatibility.")]
         private string _handoffCompatibilityId;
 
+        [Header("Hosting")]
+        [SerializeField, Tooltip("Whether this player may become the host. Browser (WebGL) players can host only " +
+                                 "through the Purr relay; elsewhere they are never elected, whatever this says.")]
+        private bool _allowHosting = true;
+
         private readonly List<PlayerID> _cachedPlayers = new List<PlayerID>();
         private readonly List<PlayerID> _departedPlayers = new List<PlayerID>();
         private readonly List<PlayerID> _pendingHandoffAcknowledgements = new List<PlayerID>();
         private readonly List<HostMigrationTransportTargetRecord> _transportTargetDirectory = new();
+
+        // Players that said they cannot host. The host keeps it and sends it to every player.
+        private readonly List<PlayerID> _playersThatCannotHost = new();
+
+        // What this player last told the host: true when it said it cannot host.
+        private bool _toldHostCannotHost;
 
         private NetworkManager _boundNetworkManager;
         private Coroutine _migrationRoutine;
@@ -109,6 +120,12 @@ namespace PurrNet.HostMigration
         internal Action<HostMigrationTransportTargetSnapshot> transportTargetDirectoryBroadcastOverride;
         internal Action<PlayerID, HostMigrationTransportTargetSnapshot> transportTargetDirectorySenderOverride;
         internal Func<HostMigrationPlan, CancellationToken, Task<HostMigrationTransitionOutcome>> networkTransitionOverride;
+        internal Func<HostMigrationHostingSupport, bool> hostingSupportSenderOverride;
+        internal Action<HostMigrationHostingSupportSnapshot> hostingSupportBroadcastOverride;
+        internal Action<PlayerID, HostMigrationHostingSupportSnapshot> hostingSupportSnapshotSenderOverride;
+
+        // Tests and the process harness: behave as a browser (WebGL) build.
+        internal bool simulateBrowserForTests;
         internal Func<bool> isLocalHostOverride;
         internal Func<bool> migratesAsHostOverride;
         private HostMigrationPlan _pendingHostReadyPlan;
@@ -192,6 +209,43 @@ namespace PurrNet.HostMigration
 
         public string handoffCompatibilityFingerprint =>
             HostMigrationCompatibility.CreateFingerprint(_handoffCompatibilityId);
+
+        /// <summary>
+        /// Whether this player may become the host. Turn it off for players that should never host, such as weak
+        /// devices. Browser (WebGL) players can host only through the Purr relay: elsewhere they are never elected,
+        /// whatever this says. See <see cref="canHost"/>.
+        /// </summary>
+        public bool allowHosting
+        {
+            get => _allowHosting;
+            set
+            {
+                if (_allowHosting == value)
+                    return;
+
+                _allowHosting = value;
+                SendHostingSupportIfChanged();
+            }
+        }
+
+        /// <summary>
+        /// Whether this player can become the host: <see cref="allowHosting"/>, and not a browser unless the
+        /// transport adapter routes through a relay.
+        /// </summary>
+        public bool canHost
+        {
+            get
+            {
+                if (!_allowHosting)
+                    return false;
+
+                if (!simulateBrowserForTests && Application.platform != RuntimePlatform.WebGLPlayer)
+                    return true;
+
+                EnsureTransportAdapter();
+                return _transportAdapter && _transportAdapter.canHostFromBrowser;
+            }
+        }
 
         public static HostMigrationOrchestrator EnsureConfigured(NetworkManager manager)
         {
@@ -653,6 +707,11 @@ namespace PurrNet.HostMigration
             return TryCreatePlan(out plan, out _);
         }
 
+        internal bool TryCreatePlanForTests(out HostMigrationPlan plan, out string failure)
+        {
+            return TryCreatePlan(out plan, out failure);
+        }
+
         internal bool TryCreateHostHandoffPlan(out HostMigrationPlan plan)
         {
             return TryCreateHostHandoffPlan(out plan, out _);
@@ -715,6 +774,21 @@ namespace PurrNet.HostMigration
         {
             OnLocalPlayerReceivedId(player);
         }
+
+        internal void RecordHostingSupport(PlayerID sender, bool canHost)
+        {
+            OnHostingSupport(sender, new HostMigrationHostingSupport(canHost), true);
+        }
+
+        internal void RecordHostingSupportSnapshot(params PlayerID[] playersThatCannotHost)
+        {
+            OnHostingSupportSnapshot(default,
+                new HostMigrationHostingSupportSnapshot(playersThatCannotHost), false);
+        }
+
+        internal IReadOnlyList<PlayerID> playersThatCannotHost => _playersThatCannotHost;
+
+        internal bool anotherPlayerCanHostForTests => AnotherPlayerCanHost();
 
         internal void RecordCurrentHost(PlayerID player, uint term = 1,
             string sessionId = null)
@@ -1235,7 +1309,8 @@ namespace PurrNet.HostMigration
             foreach (var player in BuildRoster())
             {
                 if (player != _cachedLocalPlayer && !player.isServer && !player.isBot &&
-                    !IsDepartedPlayer(player) && !IsRecoveryExcludedPlayer(player))
+                    !IsDepartedPlayer(player) && !IsRecoveryExcludedPlayer(player) &&
+                    !_playersThatCannotHost.Contains(player))
                     return true;
             }
 
@@ -1737,7 +1812,8 @@ namespace PurrNet.HostMigration
                 _recoveryExcludedPlayers.Count > 0,
                 _currentSessionId, _transportTargetDirectory.ToArray(), _currentHostTerm,
                 isUncommittedHandoffRecovery: _handoffPivotedToUnclean && _handoffLostBeforeCommit &&
-                                              !_requiresAuthoritativeCompletion);
+                                              !_requiresAuthoritativeCompletion,
+                playersThatCannotHost: BuildPlayersThatCannotHost());
         }
 
         private PlayerID[] BuildRoster()
@@ -2115,6 +2191,14 @@ namespace PurrNet.HostMigration
                     return false;
                 }
 
+                if (!context.CanHost(promotedPlayer))
+                {
+                    failure = $"Host migration strategy '{_strategy.name}' selected player {promotedPlayer}, which " +
+                              "cannot host. Skip the players in HostMigrationContext.playersThatCannotHost " +
+                              "(check HostMigrationContext.CanHost).";
+                    return false;
+                }
+
                 if (requireHostHandoffReadiness &&
                     !TryValidateHostHandoffCandidateReadiness(
                         context, promotedPlayer, out failure))
@@ -2124,20 +2208,29 @@ namespace PurrNet.HostMigration
             }
 
             if (TrySelectLowestClientPlayer(context, hasExcludedPlayer, excludedPlayer,
-                    requireHostHandoffReadiness, out promotedPlayer, out var readinessFailure))
+                    requireHostHandoffReadiness, out promotedPlayer, out var readinessFailure,
+                    out var playersThatCannotHost))
                 return true;
 
-            failure = readinessFailure ?? "Host migration could not select a promoted player.";
+            playersThatCannotHost.Sort((left, right) => left.id.value.CompareTo(right.id.value));
+            failure = readinessFailure ??
+                      (playersThatCannotHost.Count > 0
+                          ? "Host migration found no player that can host. " +
+                            $"{string.Join(", ", playersThatCannotHost)} cannot host: browser (WebGL) players can " +
+                            "host only through the Purr relay (PurrTransport), and players with Allow Hosting off " +
+                            "never host."
+                          : "Host migration could not select a promoted player.");
             return false;
         }
 
         private bool TrySelectLowestClientPlayer(HostMigrationContext context,
             bool hasExcludedPlayer, PlayerID excludedPlayer,
             bool requireHostHandoffReadiness, out PlayerID promotedPlayer,
-            out string readinessFailure)
+            out string readinessFailure, out List<PlayerID> playersThatCannotHost)
         {
             promotedPlayer = default;
             readinessFailure = null;
+            playersThatCannotHost = new List<PlayerID>();
 
             if (context == null)
                 return false;
@@ -2151,6 +2244,12 @@ namespace PurrNet.HostMigration
 
                 if (hasExcludedPlayer && player == excludedPlayer)
                     continue;
+
+                if (!context.CanHost(player))
+                {
+                    playersThatCannotHost.Add(player);
+                    continue;
+                }
 
                 if (requireHostHandoffReadiness &&
                     !TryValidateHostHandoffCandidateReadiness(
@@ -2173,6 +2272,13 @@ namespace PurrNet.HostMigration
             if (context == null || !context.ContainsEligiblePlayer(candidate))
             {
                 failure = $"Host handoff candidate {candidate} is not an authenticated player in the current host roster.";
+                return false;
+            }
+
+            if (!context.CanHost(candidate))
+            {
+                failure = $"Host handoff candidate {candidate} cannot host: it is a browser (WebGL) player and the " +
+                          "transport has no relay, or it turned Allow Hosting off.";
                 return false;
             }
 
@@ -2330,6 +2436,8 @@ namespace PurrNet.HostMigration
             _boundNetworkManager.Subscribe<HostMigrationHostState>(RecordHostState, false);
             _boundNetworkManager.Subscribe<HostMigrationTransportTargetSnapshot>(
                 RecordTransportTargetSnapshot, false);
+            _boundNetworkManager.Subscribe<HostMigrationHostingSupport>(OnHostingSupport, true);
+            _boundNetworkManager.Subscribe<HostMigrationHostingSupportSnapshot>(OnHostingSupportSnapshot, false);
 
             WarnIfCookieScopeDropsPlayerIds();
             CaptureSnapshot();
@@ -2370,6 +2478,8 @@ namespace PurrNet.HostMigration
             if (!_boundNetworkManager)
                 return;
 
+            _boundNetworkManager.Unsubscribe<HostMigrationHostingSupportSnapshot>(OnHostingSupportSnapshot, false);
+            _boundNetworkManager.Unsubscribe<HostMigrationHostingSupport>(OnHostingSupport, true);
             _boundNetworkManager.Unsubscribe<HostMigrationTransportTargetSnapshot>(
                 RecordTransportTargetSnapshot, false);
             _boundNetworkManager.Unsubscribe<HostMigrationHostState>(RecordHostState, false);
@@ -2536,6 +2646,8 @@ namespace PurrNet.HostMigration
             _cachedPlayers.Clear();
             _departedPlayers.Clear();
             _transportTargetDirectory.Clear();
+            _playersThatCannotHost.Clear();
+            _toldHostCannotHost = false;
             ClearRecoveryExcludedPlayer();
         }
 
@@ -2599,6 +2711,16 @@ namespace PurrNet.HostMigration
             if (!TryNormalizeHandoffRoster(ref request, out var rosterFailure))
             {
                 ReportFailure(rosterFailure);
+                return;
+            }
+
+            // The host picked this player before it heard that it cannot host. Without READY the host stays.
+            if (_hasLocalPlayer && request.promotedPlayer == _cachedLocalPlayer && !canHost)
+            {
+                SendHostingSupport(false);
+                ReportFailure($"Host handoff nominated this player ({_cachedLocalPlayer}), but it cannot host: it " +
+                              "is a browser (WebGL) player and the transport has no relay, or Allow Hosting is off. " +
+                              "The host stays.");
                 return;
             }
 
@@ -2802,6 +2924,147 @@ namespace PurrNet.HostMigration
                    !string.Equals(state.sessionId.Trim(), expected.Trim(), StringComparison.Ordinal);
         }
 
+        // On the host: a player says whether it can host. Every player elects from the list the host sends back.
+        private void OnHostingSupport(PlayerID sender, HostMigrationHostingSupport message, bool asServer)
+        {
+            if (!asServer || sender.isServer || sender.isBot)
+                return;
+
+            var index = _playersThatCannotHost.IndexOf(sender);
+            if (message.canHost == index < 0)
+                return;
+
+            if (message.canHost)
+                _playersThatCannotHost.RemoveAt(index);
+            else
+            {
+                _playersThatCannotHost.Add(sender);
+                _playersThatCannotHost.Sort((left, right) => left.id.value.CompareTo(right.id.value));
+            }
+
+            BroadcastPlayersThatCannotHost();
+        }
+
+        // On a player: the host's list of players that cannot host.
+        private void OnHostingSupportSnapshot(PlayerID sender, HostMigrationHostingSupportSnapshot snapshot,
+            bool asServer)
+        {
+            // On the host its own list is newer than one it sent to its own client.
+            if (asServer || (_networkManager && _networkManager.isServer))
+                return;
+
+            _playersThatCannotHost.Clear();
+            var players = snapshot.playersThatCannotHost ?? Array.Empty<PlayerID>();
+            for (int i = 0; i < players.Length; i++)
+            {
+                if (!players[i].isServer && !players[i].isBot && !_playersThatCannotHost.Contains(players[i]))
+                    _playersThatCannotHost.Add(players[i]);
+            }
+
+            _playersThatCannotHost.Sort((left, right) => left.id.value.CompareTo(right.id.value));
+
+            // The host is wrong about this player (an older list, or a message still on its way): say it again.
+            if (!_hasLocalPlayer)
+                return;
+
+            _toldHostCannotHost = _playersThatCannotHost.Contains(_cachedLocalPlayer);
+            var canHostNow = canHost;
+            if (_toldHostCannotHost == canHostNow)
+                SendHostingSupport(canHostNow);
+        }
+
+        private void BroadcastPlayersThatCannotHost()
+        {
+            try
+            {
+                var snapshot = new HostMigrationHostingSupportSnapshot(_playersThatCannotHost.ToArray());
+                if (hostingSupportBroadcastOverride != null)
+                    hostingSupportBroadcastOverride(snapshot);
+                else if (_networkManager && _networkManager.isServer)
+                    _networkManager.Send(_networkManager.players, snapshot, Channel.ReliableOrdered);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e, this);
+            }
+        }
+
+        // Sent even when empty: it replaces whatever the joiner kept from an earlier host.
+        private void SendPlayersThatCannotHost(PlayerID player)
+        {
+            if (player.isServer || player.isBot)
+                return;
+
+            try
+            {
+                var snapshot = new HostMigrationHostingSupportSnapshot(_playersThatCannotHost.ToArray());
+                if (hostingSupportSnapshotSenderOverride != null)
+                    hostingSupportSnapshotSenderOverride(player, snapshot);
+                else if (_networkManager && _networkManager.isServer)
+                    _networkManager.Send(player, snapshot, Channel.ReliableOrdered);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e, this);
+            }
+        }
+
+        // A player that can host says nothing, so games where everyone can host send no extra message.
+        private void TellHostWhetherThisPlayerCanHost()
+        {
+            _toldHostCannotHost = _hasLocalPlayer && _playersThatCannotHost.Contains(_cachedLocalPlayer);
+            if (!canHost)
+                SendHostingSupport(false);
+            else if (_toldHostCannotHost)
+                SendHostingSupport(true);
+        }
+
+        private void SendHostingSupportIfChanged()
+        {
+            var cannotHost = !canHost;
+            if (cannotHost != _toldHostCannotHost)
+                SendHostingSupport(!cannotHost);
+        }
+
+        private void SendHostingSupport(bool canHostNow)
+        {
+            if (!_hasLocalPlayer)
+                return;
+
+            var message = new HostMigrationHostingSupport(canHostNow);
+            try
+            {
+                bool sent;
+                if (hostingSupportSenderOverride != null)
+                    sent = hostingSupportSenderOverride(message);
+                else if (_networkManager && _networkManager.isClient)
+                {
+                    _networkManager.SendToServer(message, Channel.ReliableOrdered);
+                    sent = true;
+                }
+                else sent = false;
+
+                if (sent)
+                    _toldHostCannotHost = !canHostNow;
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e, this);
+            }
+        }
+
+        // Every player elects from the host's list. This player also leaves itself out when it knows it cannot host,
+        // before the host has heard so.
+        private PlayerID[] BuildPlayersThatCannotHost()
+        {
+            if (!_hasLocalPlayer || canHost || _playersThatCannotHost.Contains(_cachedLocalPlayer))
+                return _playersThatCannotHost.ToArray();
+
+            var players = new List<PlayerID>(_playersThatCannotHost) { _cachedLocalPlayer };
+            players.Sort((left, right) => left.id.value.CompareTo(right.id.value));
+            return players.ToArray();
+        }
+
         internal void RecordTransportTargetSnapshot(PlayerID sender,
             HostMigrationTransportTargetSnapshot snapshot, bool asServer)
         {
@@ -2906,6 +3169,7 @@ namespace PurrNet.HostMigration
                 // Publish the connectable directory first on the same reliable ordered stream.
                 // A late peer can then resolve PREPARE/COMMIT without a user-managed endpoint race.
                 PublishTransportTargetDirectoryToJoiningPlayer(player);
+                SendPlayersThatCannotHost(player);
 
                 // A committed late joiner must receive PREPARE/COMMIT before HostState.
                 // Otherwise it sees the promoted host first and rejects the catch-up PREPARE
@@ -2955,6 +3219,8 @@ namespace PurrNet.HostMigration
             CaptureSnapshot();
             if (_networkManager && _networkManager.isServer)
                 RefreshAndPublishTransportTargetDirectory();
+            if (_hasLocalPlayer)
+                TellHostWhetherThisPlayerCanHost();
             RaiseHostReadyIfBack();
         }
 

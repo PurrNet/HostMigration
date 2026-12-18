@@ -88,6 +88,9 @@ namespace PurrNet.HostMigration
             public double since;
         }
 
+        // The host only connects out to the relay, which a browser can do.
+        public override bool canHostFromBrowser => true;
+
         public override bool CanHandle(HostMigrationContext context)
         {
             return TryGetPurrTransport(context, out _);

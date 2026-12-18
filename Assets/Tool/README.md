@@ -13,8 +13,8 @@ Needs PurrNet `1.27.0-beta.14` or newer.
 
 1. Add `HostMigrationOrchestrator` to the same GameObject as your `NetworkManager`, or assign the `NetworkManager`
    field manually. Code-driven setup is one call: `HostMigrationOrchestrator.EnsureConfigured(networkManager)`.
-2. Leave `Strategy` empty to select the connected client with the lowest player ID, or assign a custom
-   `HostMigrationStrategy`.
+2. Leave `Strategy` empty to select the connected client with the lowest player ID that can host, or assign a
+   custom `HostMigrationStrategy` (see [Players that cannot host](#players-that-cannot-host)).
 3. Usually leave `Transport Adapter` empty. `PurrTransport` (relay rooms) and transports that implement
    `IHostMigrationPeerEndpointTransport` (`UDPTransport`, `SteamTransport` in peer-to-peer mode) are adapted
    automatically. Assign an adapter only for other transports or custom coordination.
@@ -89,6 +89,24 @@ assigned to them (all public scenes, plus private scenes they were added to). Th
 COMMIT, and a custom strategy cannot bypass it. A host can nominate a player with `TryBeginHostHandoff(player)` and
 query the same check with `TryGetHostHandoffCandidateReadiness(player, out failure)`. This proves a live
 authenticated connection and scene loading only; application readiness is part of your nomination policy.
+
+## Players that cannot host
+
+A browser (WebGL) player cannot accept connections, so it can host only through the Purr relay (`PurrTransport`),
+where the host connects out to the relay. On any other transport, browser players are never elected; they transfer to
+the new host like everyone else. Nothing to set up: each player tells the host when it cannot host, and the host
+shares the list with every player, so all of them leave the same players out after a host loss.
+
+To keep other players from hosting (weak devices, for example), untick `Allow Hosting` on their orchestrator or set
+`orchestrator.allowHosting = false`. `orchestrator.canHost` says whether this player can host right now.
+
+- The built-in selection, graceful handoff and `TryGetHostHandoffCandidateReadiness` skip these players.
+  `TryBeginHostHandoff(player)` with one of them fails.
+- A custom strategy gets the list in `context.playersThatCannotHost` and `context.CanHost(player)`, and
+  `HostMigrationStrategy.TrySelectLowestClientPlayer` already skips them. A strategy that picks one of them fails the
+  migration with `migrationFailed`.
+- If no remaining player can host, the migration fails with `migrationFailed`, saying who cannot host and why.
+- An adapter declares relay-style hosting with `canHostFromBrowser`. Only the relay adapter returns true.
 
 ## Graceful host handoff
 
@@ -268,7 +286,9 @@ The standalone process harness lives under `Assets/Tests/PlayMode`. It builds a 
 clients as real OS processes, and runs either host handoffs or an unclean host loss (`-hostMigrationProcessScenario
 lost-host`, which kills the host process, and with `-hostMigrationProcessKillElected` the first elected player too). It
 uses UDP on localhost; add `-hostMigrationProcessTransport relay` to run the same scenarios through a PurrTransport
-relay room, or `peer` for the built-in UDP adapter (`lost-host`, and `drop`, where one client loses its connection):
+relay room, or `peer` for the built-in UDP adapter (`lost-host`, and `drop`, where one client loses its connection).
+`-hostMigrationProcessBrowsers <n>` makes the first n clients behave as browser (WebGL) builds: without the relay
+they must never host, and over the relay one of them must have hosted.
 
 ```powershell
 & 'C:\Program Files\Unity\Hub\Editor\6000.3.8f1\Editor\Unity.exe' -batchmode -nographics -projectPath <project> -executeMethod PurrNet.HostMigration.Tests.PlayMode.Editor.HostMigrationPlayModeProcessTestCommand.Run -hostMigrationProcessResults <abs path> -hostMigrationProcessTimeout 180 -logFile <abs path>\playmode.log

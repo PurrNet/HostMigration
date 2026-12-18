@@ -32,6 +32,8 @@ orchestrator.BeginHostHandoff();
 - The new host can only keep what it already had. Anything hidden from that player is lost.
 - To leave for good, call `StopClient()`. It also ends a migration that is running.
 - Kicked players don't migrate.
+- Browser (WebGL) players can only host through the relay. On other transports they are never picked as host. To keep
+  other players from hosting, turn off **Allow Hosting** on their orchestrator.
 - On UDP and Steam, a player whose internet drops for more than a few seconds can end up hosting an empty match. The relay prevents this.
 - On UDP, players can see each other's IP addresses, and the new host has to be reachable (open port).
 
