@@ -1,3 +1,16 @@
+# [1.0.0-preview.13](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.12...v1.0.0-preview.13) (2026-12-18)
+
+
+### Bug Fixes
+
+* a handoff that starts while a client returns to its host is still answered ([61f8874](https://github.com/PurrNet/HostMigration/commit/61f88749466c7a9e85bd21d17a371aca28e9d520))
+* a player that loses its connection before COMMIT tries the host first ([f69858e](https://github.com/PurrNet/HostMigration/commit/f69858e089a9c6e0bb768187a205a4d44e6f2fa1))
+* a recovery after COMMIT backs off and ends at its own timeout ([7ec00ce](https://github.com/PurrNet/HostMigration/commit/7ec00ce09dad05605b901f7b1719fcb0e2b0cfaa))
+* a transfer that reaches a server of another match fails instead of joining it ([894d365](https://github.com/PurrNet/HostMigration/commit/894d36572d87fc0fa3561bd817d3ada6294587d0))
+* leaving from a migration callback ends it once, and warn when player cookies are not shared ([d738c21](https://github.com/PurrNet/HostMigration/commit/d738c2150c308fdc9d171045188acb15540bb836))
+* relay migrations follow only players of the match, survive a failed refresh, and a stalled host follows the winner ([ddc0217](https://github.com/PurrNet/HostMigration/commit/ddc02170f2dd190f549a6a3baf695a8bc0504ccd))
+* require PurrNet 1.27.0-beta.14 ([916343e](https://github.com/PurrNet/HostMigration/commit/916343e68c4cff4f21cc3329c134da4fbf87a0ee))
+
 # [1.0.0-preview.12](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.11...v1.0.0-preview.12) (2026-12-17)
 
 
