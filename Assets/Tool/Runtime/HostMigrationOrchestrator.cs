@@ -1301,12 +1301,21 @@ namespace PurrNet.HostMigration
             CompleteClientStatePreservation();
             if (plan.shouldPromote)
                 ConfirmKnownDepartures();
+            // A PREPARE that the host this player just got back to sent meanwhile is a new handoff, not part of
+            // this migration. Keep it: Update starts it once this migration is done, and READY goes out.
+            var keepNewerHandoff = _hasHandoffRequest && !_handoffPivotedToUnclean && plan.shouldTransfer &&
+                                   _handoffRequest.leavingHostPlayer == plan.promotedPlayer &&
+                                   _handoffRequest.nextHostTerm > targetHostTerm;
             CommitSuccessfulMigration(plan, targetHostTerm);
             _hostIsPredicted = plan.shouldTransfer && !_hasServerHostState;
-            ClearHandoffRequest();
-            ClearHandoffAuthorization();
-            ClearHandoffCommit();
-            ClearPendingHandoffAcknowledgement();
+            if (!keepNewerHandoff)
+            {
+                ClearHandoffRequest();
+                ClearHandoffAuthorization();
+                ClearHandoffCommit();
+                ClearPendingHandoffAcknowledgement();
+            }
+
             CaptureSnapshot();
             FinishMigrationSuccess(plan);
         }

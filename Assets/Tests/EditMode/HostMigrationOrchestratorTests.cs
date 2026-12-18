@@ -3866,6 +3866,53 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [UnityTest]
+        public IEnumerator HandoffStartedWhileReturningToTheHost_IsStillAnswered()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            HostMigrationPlan completed = null;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                var other = HostMigrationContextFactory.Player(3);
+                adapter.tryOldHostForSeconds = 0.5f;
+                rig.orchestrator.migrationCompleted += plan => completed ??= plan;
+                rig.orchestrator.networkTransitionOverride = (plan, _) =>
+                {
+                    if (plan.shouldTransfer && plan.promotedPlayer == host)
+                    {
+                        rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                        rig.orchestrator.RecordCurrentHost(host, 4);
+                        // The host starts a handoff in the same moment this player gets back.
+                        rig.orchestrator.RecordHandoffMessage(host,
+                            new HostMigrationHandoffRequest(43, host, other, 5, true), false);
+                    }
+
+                    return Task.FromResult(HostMigrationTransitionOutcome.Success("connected"));
+                };
+                LoseHost(rig, adapter, local, host, other);
+
+                var until = Time.realtimeSinceStartup + 6f;
+                while (completed == null && Time.realtimeSinceStartup < until)
+                {
+                    UnityEditor.EditorApplication.QueuePlayerLoopUpdate();
+                    yield return null;
+                }
+
+                Assert.IsTrue(completed != null && completed.isAuthoritativeHostReconnect, "it did not get back");
+                yield return WaitFrames(3);
+                Assert.IsTrue(rig.orchestrator.hasPendingHandoffAcknowledgement || rig.orchestrator.isMigrating,
+                    "the PREPARE that arrived during the return was dropped, so READY never goes out");
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
         public IEnumerator NomineeThatLostOnlyItsOwnConnectionBeforeCommit_ReturnsToTheHost()
         {
             var rig = OrchestratorRig.Create();
