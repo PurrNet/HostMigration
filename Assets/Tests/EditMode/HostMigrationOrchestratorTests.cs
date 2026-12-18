@@ -3866,6 +3866,54 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [UnityTest]
+        public IEnumerator NomineeThatLostOnlyItsOwnConnectionBeforeCommit_ReturnsToTheHost()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var tried = new List<PlayerID>();
+            HostMigrationPlan completed = null;
+            string failure = null;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                var other = HostMigrationContextFactory.Player(3);
+                adapter.tryOldHostForSeconds = 0.5f;
+                rig.orchestrator.migrationCompleted += plan => completed = plan;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.networkTransitionOverride = (plan, _) =>
+                {
+                    tried.Add(plan.promotedPlayer);
+                    if (plan.shouldTransfer && plan.promotedPlayer == host)
+                    {
+                        rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                        rig.orchestrator.RecordCurrentHost(host, 4);
+                    }
+
+                    return Task.FromResult(HostMigrationTransitionOutcome.Success("connected"));
+                };
+
+                // The host asked this player to take over, then aborted; the ABORT was lost with the connection.
+                SeedClientWaitingForCommit(rig, adapter, local, host, local);
+                adapter.promotionPreparationFailure = null;
+                rig.orchestrator.RecordPlayerJoined(other);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.Timeout, false);
+                yield return WaitUntilDone(rig);
+
+                Assert.AreEqual(0, adapter.promotionPreparationCount,
+                    "It must not take over a match whose host may still be there.");
+                CollectionAssert.AreEqual(new[] { host }, tried);
+                Assert.IsNull(failure, failure);
+                Assert.IsTrue(completed != null && completed.isAuthoritativeHostReconnect);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
         public IEnumerator HostCrashBeforeCommit_KeepsTheNominee_WhileItIsStillHere()
         {
             var rig = OrchestratorRig.Create();

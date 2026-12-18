@@ -243,7 +243,8 @@ namespace PurrNet.HostMigration
                     yield break;
                 }
 
-                if (!context.isHandoffRecovery && context.hasAuthoritativeHostPlayer && context.authoritativeHostTerm > 0 &&
+                if ((!context.isHandoffRecovery || context.isUncommittedHandoffRecovery) &&
+                    context.hasAuthoritativeHostPlayer && context.authoritativeHostTerm > 0 &&
                     TryGetHostConnectedSince(context, out var since) &&
                     Now() - since >= ReconnectToConnectedHostSeconds)
                 {
@@ -348,8 +349,9 @@ namespace PurrNet.HostMigration
                 if (!TryGetPurrTransport(context, out var transport))
                     return false;
 
-                // After a handoff the leaving host can stay for its whole migration timeout, but it does leave.
-                if (context.isHandoffRecovery)
+                // After COMMIT the leaving host can stay for its whole migration timeout, but it does leave. Without
+                // COMMIT it may have aborted, so it is treated like an ordinary lost connection.
+                if (context.isHandoffRecovery && !context.isUncommittedHandoffRecovery)
                     return true;
 
                 if (!TryGetHostConnectedSince(context, out var since))

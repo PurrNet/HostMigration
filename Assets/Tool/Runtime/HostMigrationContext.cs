@@ -27,8 +27,10 @@ namespace PurrNet.HostMigration
             bool hasRecoveryExcludedPlayer = false,
             string sessionId = null,
             HostMigrationTransportTargetRecord[] transportTargets = null,
-            uint authoritativeHostTerm = 0)
+            uint authoritativeHostTerm = 0,
+            bool isUncommittedHandoffRecovery = false)
         {
+            this.isUncommittedHandoffRecovery = isUncommittedHandoffRecovery;
             this.networkManager = networkManager;
             this.localPlayer = localPlayer;
             this.hasLocalPlayer = hasLocalPlayer;
@@ -83,6 +85,12 @@ namespace PurrNet.HostMigration
         /// in this mode even if the relay has not fenced its old socket yet.
         /// </summary>
         public bool isHandoffRecovery { get; }
+
+        /// <summary>
+        /// A handoff recovery where this player lost its connection before it saw COMMIT. The leaving host may have
+        /// aborted and still be hosting, so it is a reconnect target as after an ordinary lost connection.
+        /// </summary>
+        public bool isUncommittedHandoffRecovery { get; }
 
         /// <summary>
         /// Candidate excluded from reclaiming the same failed transition reservation. Relay

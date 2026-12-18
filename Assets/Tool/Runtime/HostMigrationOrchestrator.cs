@@ -75,6 +75,9 @@ namespace PurrNet.HostMigration
         private HostMigrationHandoffCommit _handoffCommit;
         private bool _hasHandoffCommit;
         private bool _handoffPivotedToUnclean;
+
+        // The connection went before this player saw COMMIT, and not because the host said it stops.
+        private bool _handoffLostBeforeCommit;
         private bool _preservedClientStateForHostMigration;
         private ConnectionState _lastObservedClientState = ConnectionState.Disconnected;
         private uint _nextHandoffRequestId = 1;
@@ -894,6 +897,20 @@ namespace PurrNet.HostMigration
                     if (_requiresAuthoritativeCompletion)
                         deadline = CommittedRecoveryDeadline();
                     CancelAdapterPreparation(plan, context);
+
+                    // As after an ordinary lost connection, try the old host before electing anyone.
+                    if (_handoffLostBeforeCommit && !_requiresAuthoritativeCompletion && _hasCurrentHostPlayer &&
+                        _transportAdapter && _transportAdapter.returnToHostSeconds > 0f)
+                    {
+                        var returned = new ReturnToHostResult();
+                        yield return TryReturnToHost(CreateCurrentContext(), deadline, returned);
+                        if (returned.plan != null)
+                        {
+                            CompleteMigration(returned.plan, returned.plan.hostTerm);
+                            yield break;
+                        }
+                    }
+
                     goto RetryMigrationAttempt;
                 }
 
@@ -1278,6 +1295,9 @@ namespace PurrNet.HostMigration
 
         private void CompleteMigration(HostMigrationPlan plan, uint targetHostTerm)
         {
+            // Back with the host that was thought gone (a handoff that never committed marks it departed).
+            if (plan.isAuthoritativeHostReconnect)
+                UnmarkDepartedPlayer(plan.promotedPlayer);
             CompleteClientStatePreservation();
             if (plan.shouldPromote)
                 ConfirmKnownDepartures();
@@ -1700,7 +1720,9 @@ namespace PurrNet.HostMigration
                 _hasHandoffRequest,
                 _recoveryExcludedPlayers.Count > 0 ? _recoveryExcludedPlayers[^1] : default,
                 _recoveryExcludedPlayers.Count > 0,
-                _currentSessionId, _transportTargetDirectory.ToArray(), _currentHostTerm);
+                _currentSessionId, _transportTargetDirectory.ToArray(), _currentHostTerm,
+                isUncommittedHandoffRecovery: _handoffPivotedToUnclean && _handoffLostBeforeCommit &&
+                                              !_requiresAuthoritativeCompletion);
         }
 
         private PlayerID[] BuildRoster()
@@ -2800,7 +2822,13 @@ namespace PurrNet.HostMigration
                      (RequiresLocalHandoffAuthorization() &&
                       !HasMatchingHandoffAuthorization())) &&
                     !_handoffPivotedToUnclean)
+                {
+                    // Without COMMIT this may be this player's own connection: the host may have aborted and still
+                    // be hosting. A host that stops says so.
+                    _handoffLostBeforeCommit = !HasMatchingHandoffCommit() &&
+                                               info.reason != DisconnectReason.ServerRequest;
                     PivotGracefulHandoffToUncleanLoss();
+                }
                 return;
             }
 
@@ -3420,6 +3448,7 @@ namespace PurrNet.HostMigration
             _handoffRequest = default;
             _hasHandoffRequest = false;
             _handoffPivotedToUnclean = false;
+            _handoffLostBeforeCommit = false;
         }
 
         private void ClearHandoffAuthorization()
