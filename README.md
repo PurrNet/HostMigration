@@ -12,7 +12,7 @@ Add this Git URL in Unity's Package Manager:
 https://github.com/PurrNet/HostMigration.git?path=/Assets/Tool#dev
 ```
 
-Needs PurrNet `1.27.0-beta.10` or newer.
+Needs PurrNet `1.27.0-beta.14` or newer.
 
 ## Setup
 

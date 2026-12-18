@@ -30,9 +30,48 @@ namespace PurrNet.HostMigration.Tests
                 State(5, PurrTransport.RelayPlayerId(Other)), 4, context, out var winner));
             Assert.AreEqual(Other, winner);
 
-            Assert.IsTrue(PurrTransportRelayHostMigrationAdapter.TryResolveRelayWinner(
-                State(5, "7"), 4, context, out winner), "The relay wins over a divergent snapshot.");
-            Assert.AreEqual(HostMigrationContextFactory.Player(7), winner);
+            // The room's join credentials are enough to claim it, so a player outside this match could win the race.
+            Assert.IsFalse(PurrTransportRelayHostMigrationAdapter.TryResolveRelayWinner(
+                State(5, "7"), 4, context, out _), "Nobody outside the match is followed.");
+        }
+
+        [Test]
+        public void StalledElectedPlayer_GivesUpHostingBeforeTheOthersGiveUpOnIt()
+        {
+            using var rig = RelayRig.Create();
+
+            // Giving up lets it claim again, and a lost claim names the player that took the room instead.
+            Assert.Greater(rig.adapter.promotionAttemptSeconds, 0f);
+            Assert.Less(rig.adapter.promotionAttemptSeconds, rig.adapter.transferAttemptSeconds);
+        }
+
+        [Test]
+        public void FailedRefresh_IsRetried_NotTheEndOfTheMigration()
+        {
+            using var rig = RelayRig.Create();
+            var refreshCalls = 0;
+            var refreshes = 0;
+            rig.adapter.generationOverride = _ => 1 + refreshes;
+            rig.adapter.refreshOverride = _ =>
+            {
+                refreshCalls++;
+                if (refreshCalls == 1)
+                    return Task.FromException(new Exception("Relay migration/refresh failed: 503"));
+                refreshes++;
+                return Task.CompletedTask;
+            };
+            rig.adapter.claimOverride = (_, player, _, _) => refreshes == 0
+                ? Task.FromException<MigrationJoinInfo>(new RelayMigrationRejectedException("invalid_secret",
+                    "Invalid migration secret: not a secret of this room"))
+                : Task.FromResult(State(3, PurrTransport.RelayPlayerId(player)));
+            rig.adapter.stateReaderOverride = _ => Task.FromResult(State(2, "1"));
+            var context = rig.LostHostContext();
+
+            var first = rig.Promote(context);
+            Assert.IsFalse(first.succeeded);
+            Assert.IsTrue(rig.adapter.ShouldRetryAfterPreparationFailure(null, context, first.failure), first.failure);
+            Assert.IsTrue(rig.Promote(context).succeeded, "the next attempt did not refresh and claim");
+            Assert.AreEqual(1, refreshes);
         }
 
         [Test]
@@ -199,6 +238,37 @@ namespace PurrNet.HostMigration.Tests
 
             Assert.IsTrue(result.succeeded, result.failure);
             Assert.AreEqual(HostMigrationContextFactory.Player(anotherPlayerWon ? 4u : 1u), result.resolvedPromotedPlayer);
+        }
+
+        [Test]
+        public void HandoffThatNeverCommitted_ReturnsToTheHostThatIsStillThere([Values(true, false)] bool committed)
+        {
+            using var rig = RelayRig.Create();
+            var now = 100d;
+            rig.adapter.clockOverride = () => now;
+            rig.adapter.generationOverride = _ => 1;
+            rig.adapter.claimOverride = (_, _, _, _) =>
+                Task.FromException<MigrationJoinInfo>(new RelayMigrationRejectedException("host_connected", "host is here"));
+            rig.adapter.stateReaderOverride = _ => Task.FromResult(State(1, "1"));
+            var context = rig.HandoffRecoveryContext(committed);
+
+            var result = rig.Promote(context);
+            Assert.IsFalse(result.succeeded);
+            Assert.IsTrue(rig.adapter.ShouldRetryAfterPreparationFailure(null, context, result.failure));
+            now += 6d;
+            result = rig.Promote(context);
+
+            if (committed)
+            {
+                // After COMMIT the host leaves for sure; the relay just has not noticed yet.
+                Assert.IsFalse(result.succeeded);
+                Assert.IsTrue(rig.adapter.ShouldRetryAfterPreparationFailure(null, context, result.failure));
+            }
+            else
+            {
+                Assert.IsTrue(result.succeeded, result.failure);
+                Assert.IsTrue(result.isAuthoritativeHostReconnect, "the host aborted and is still there");
+            }
         }
 
         [Test]
@@ -513,9 +583,22 @@ namespace PurrNet.HostMigration.Tests
                 return rig;
             }
 
+            public HostMigrationContext HandoffRecoveryContext(bool committed)
+            {
+                return new HostMigrationContext(manager, Local, true,
+                    new[] { HostMigrationContextFactory.Player(1), Local, Other }, false,
+                    ConnectionState.Disconnected, ConnectionState.Disconnected,
+                    authoritativeHostPlayer: HostMigrationContextFactory.Player(1), hasAuthoritativeHostPlayer: true,
+                    migrationAttemptId: "attempt-4", isHandoffRecovery: true, authoritativeHostTerm: 4,
+                    isUncommittedHandoffRecovery: !committed);
+            }
+
             public HostMigrationContext LostHostContext()
             {
-                return new HostMigrationContext(manager, Local, true, new[] { Local }, false,
+                // The roster the lost host last sent: itself (1), this player, the excluded player and one more (4).
+                return new HostMigrationContext(manager, Local, true,
+                    new[] { HostMigrationContextFactory.Player(1), Local, Other, HostMigrationContextFactory.Player(4) },
+                    false,
                     ConnectionState.Disconnected, ConnectionState.Disconnected,
                     authoritativeHostPlayer: HostMigrationContextFactory.Player(1), hasAuthoritativeHostPlayer: true,
                     migrationAttemptId: "attempt-3", recoveryExcludedPlayer: Other, hasRecoveryExcludedPlayer: true,

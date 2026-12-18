@@ -97,7 +97,8 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                 else if (kickScenario || dropScenario)
                     ValidateKickResults(resultFiles);
                 else
-                    ValidateResults(resultFiles, coordinationPath, handoffs, clientCount, scenario);
+                    ValidateResults(resultFiles, coordinationPath, handoffs, clientCount, scenario,
+                        cookieScope != CookieScope.LiveWithConnection);
                 ValidateHostReady(resultFiles);
                 ValidateProcessLogs(resultsRoot, cookieScope == CookieScope.LiveWithConnection);
                 UnityEngine.Debug.Log($"Host migration process PlayMode harness passed. Results: {resultsRoot}");
@@ -400,7 +401,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
         }
 
         private static void ValidateResults(List<string> resultFiles, string coordinationPath,
-            int expectedHandoffs, int clientCount, string scenario)
+            int expectedHandoffs, int clientCount, string scenario, bool keepsPlayerIds)
         {
             var results = new List<HostMigrationProcessResult>();
             for (int i = 0; i < resultFiles.Count; i++)
@@ -470,6 +471,41 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
 
             if (finalHosts != 1)
                 throw new InvalidOperationException($"Expected one final active host, observed {finalHosts}.");
+
+            ValidateSurvivorsAgree(results, keepsPlayerIds);
+        }
+
+        // Everyone still in the match names the same host and session, the host is that player, and with cookies
+        // that outlive the connection everyone kept the PlayerID it joined with.
+        private static void ValidateSurvivorsAgree(List<HostMigrationProcessResult> results, bool keepsPlayerIds)
+        {
+            string host = null;
+            string session = null;
+            for (int i = 0; i < results.Count; i++)
+            {
+                var result = results[i];
+                if (!result.isServer && !result.isClient)
+                    continue;
+
+                var name = $"{result.role} {result.clientIndex}";
+                host ??= result.hostPlayer;
+                session ??= result.sessionId;
+                if (result.hostPlayer != host || result.sessionId != session)
+                    throw new InvalidOperationException(
+                        $"{name} names host {result.hostPlayer} in session '{result.sessionId}', another survivor " +
+                        $"names host {host} in session '{session}'.");
+
+                if (result.isServer && result.localPlayer != result.hostPlayer)
+                    throw new InvalidOperationException(
+                        $"{name} hosts as {result.localPlayer}, but the survivors name {result.hostPlayer} as host.");
+
+                if (keepsPlayerIds && result.localPlayer != result.firstLocalPlayer)
+                    throw new InvalidOperationException(
+                        $"{name} joined as {result.firstLocalPlayer} and came back as {result.localPlayer}.");
+            }
+
+            if (host == null || host == "<none>" || string.IsNullOrEmpty(session))
+                throw new InvalidOperationException($"The survivors know no host ({host}) or session ('{session}').");
         }
 
         // Every process passed its own checks; nobody migrated and the host is the only host.

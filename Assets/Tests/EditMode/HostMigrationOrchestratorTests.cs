@@ -35,6 +35,42 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [Test]
+        public void WarnsOnceWhenPlayerCookiesAreNotShared([Values(false, true)] bool shared)
+        {
+            var gameObject = new GameObject("HostMigrationCookieSharing");
+            var rules = ScriptableObject.CreateInstance<NetworkRules>();
+            try
+            {
+                var hostMigrationRules = typeof(NetworkRules).GetField("_hostMigrationRules",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                var value = (HostMigrationRules)hostMigrationRules.GetValue(rules);
+                value.migrateAsHost = true;
+                value.sharePlayerCookiesWithPeers = shared;
+                hostMigrationRules.SetValue(rules, value);
+
+                var manager = gameObject.AddComponent<NetworkManager>();
+                manager.cookieScope = PurrNet.Modules.CookieScope.LiveWithProcess;
+                manager.SetNetworkRules(rules);
+
+                if (!shared)
+                {
+                    LogAssert.Expect(LogType.Warning,
+                        new System.Text.RegularExpressions.Regex("Share Player Cookies With Peers is off.*new PlayerID"));
+                }
+
+                HostMigrationOrchestrator.EnsureConfigured(manager);
+                HostMigrationOrchestrator.EnsureConfigured(manager);
+
+                LogAssert.NoUnexpectedReceived();
+            }
+            finally
+            {
+                Object.DestroyImmediate(gameObject);
+                Object.DestroyImmediate(rules);
+            }
+        }
+
+        [Test]
         public void NoCookieWarningWhenPlayerIdsSurviveTheConnection()
         {
             var gameObject = new GameObject("HostMigrationCookieScope");
@@ -1839,6 +1875,45 @@ namespace PurrNet.HostMigration.Tests
             }
         }
 
+        [UnityTest]
+        public IEnumerator CommittedRecovery_BacksOff_AndFailsAtItsOwnTimeout()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            string failure = null;
+            try
+            {
+                var leavingHost = HostMigrationContextFactory.Player(1);
+                var localPlayer = HostMigrationContextFactory.Player(2);
+                adapter.promotionPreparationFailure = "relay unreachable";
+                adapter.retryFailedPreparations = true;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.migrationTimeoutSeconds = 0.1f;
+                rig.orchestrator.committedRecoveryTimeoutSeconds = 1f;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordPlayerJoined(leavingHost);
+                rig.orchestrator.RecordCurrentHost(leavingHost, 4);
+
+                var request = new HostMigrationHandoffRequest(42, leavingHost, localPlayer, 5, true);
+                rig.orchestrator.RecordHandoffMessage(leavingHost, request, false);
+                rig.orchestrator.RecordHandoffCommit(new HostMigrationHandoffCommit(42, leavingHost, localPlayer, 5));
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.Timeout, false);
+
+                yield return WaitUntilDone(rig, 5f);
+
+                Assert.IsNotNull(failure, "A recovery that cannot reach the relay must end and say so.");
+                Assert.Less(adapter.promotionPreparationCount, 20,
+                    "A failing relay is retried with a growing delay, not every frame.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
         [Test]
         public void CommittedHandoffIgnoresLateCorrelatedAbort()
         {
@@ -3444,6 +3519,14 @@ namespace PurrNet.HostMigration.Tests
                 return retryFailedTransfers && plan.shouldTransfer;
             }
 
+            public bool retryFailedPreparations;
+
+            public override bool ShouldRetryAfterPreparationFailure(HostMigrationPlan plan,
+                HostMigrationContext context, string failure)
+            {
+                return retryFailedPreparations;
+            }
+
             public override bool CanHandle(HostMigrationContext context)
             {
                 return canHandle;
@@ -3774,6 +3857,101 @@ namespace PurrNet.HostMigration.Tests
 
                 Assert.IsFalse(rig.orchestrator.isMigrating);
                 Assert.IsFalse(rig.networkManager.isClientStatePreservedForHostMigration);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator HandoffStartedWhileReturningToTheHost_IsStillAnswered()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            HostMigrationPlan completed = null;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                var other = HostMigrationContextFactory.Player(3);
+                adapter.tryOldHostForSeconds = 0.5f;
+                rig.orchestrator.migrationCompleted += plan => completed ??= plan;
+                rig.orchestrator.networkTransitionOverride = (plan, _) =>
+                {
+                    if (plan.shouldTransfer && plan.promotedPlayer == host)
+                    {
+                        rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                        rig.orchestrator.RecordCurrentHost(host, 4);
+                        // The host starts a handoff in the same moment this player gets back.
+                        rig.orchestrator.RecordHandoffMessage(host,
+                            new HostMigrationHandoffRequest(43, host, other, 5, true), false);
+                    }
+
+                    return Task.FromResult(HostMigrationTransitionOutcome.Success("connected"));
+                };
+                LoseHost(rig, adapter, local, host, other);
+
+                var until = Time.realtimeSinceStartup + 6f;
+                while (completed == null && Time.realtimeSinceStartup < until)
+                {
+                    UnityEditor.EditorApplication.QueuePlayerLoopUpdate();
+                    yield return null;
+                }
+
+                Assert.IsTrue(completed != null && completed.isAuthoritativeHostReconnect, "it did not get back");
+                yield return WaitFrames(3);
+                Assert.IsTrue(rig.orchestrator.hasPendingHandoffAcknowledgement || rig.orchestrator.isMigrating,
+                    "the PREPARE that arrived during the return was dropped, so READY never goes out");
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator NomineeThatLostOnlyItsOwnConnectionBeforeCommit_ReturnsToTheHost()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var tried = new List<PlayerID>();
+            HostMigrationPlan completed = null;
+            string failure = null;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                var other = HostMigrationContextFactory.Player(3);
+                adapter.tryOldHostForSeconds = 0.5f;
+                rig.orchestrator.migrationCompleted += plan => completed = plan;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.networkTransitionOverride = (plan, _) =>
+                {
+                    tried.Add(plan.promotedPlayer);
+                    if (plan.shouldTransfer && plan.promotedPlayer == host)
+                    {
+                        rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                        rig.orchestrator.RecordCurrentHost(host, 4);
+                    }
+
+                    return Task.FromResult(HostMigrationTransitionOutcome.Success("connected"));
+                };
+
+                // The host asked this player to take over, then aborted; the ABORT was lost with the connection.
+                SeedClientWaitingForCommit(rig, adapter, local, host, local);
+                adapter.promotionPreparationFailure = null;
+                rig.orchestrator.RecordPlayerJoined(other);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.Timeout, false);
+                yield return WaitUntilDone(rig);
+
+                Assert.AreEqual(0, adapter.promotionPreparationCount,
+                    "It must not take over a match whose host may still be there.");
+                CollectionAssert.AreEqual(new[] { host }, tried);
+                Assert.IsNull(failure, failure);
+                Assert.IsTrue(completed != null && completed.isAuthoritativeHostReconnect);
             }
             finally
             {
@@ -4229,6 +4407,60 @@ namespace PurrNet.HostMigration.Tests
             }
         }
 
+        [UnityTest]
+        public IEnumerator LeavingFromAPlanCallback_EndsTheMigrationOnce(
+            [Values("planSelected", "beforePromote")] string callback)
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var aborted = 0;
+            var failed = 0;
+            var transitions = 0;
+            var laterCallbacks = 0;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                var other = HostMigrationContextFactory.Player(3);
+                var stopRequested = typeof(HostMigrationOrchestrator).GetMethod("OnClientStopRequested",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                void Leave(HostMigrationPlan _) => stopRequested.Invoke(rig.orchestrator, null);
+
+                rig.orchestrator.migrationAborted += _ => aborted++;
+                rig.orchestrator.migrationFailed += _ => failed++;
+                rig.orchestrator.networkTransitionOverride = (_, _) =>
+                {
+                    transitions++;
+                    return Task.FromResult(HostMigrationTransitionOutcome.Success("connected"));
+                };
+                if (callback == "planSelected")
+                {
+                    rig.orchestrator.planSelected += Leave;
+                    rig.orchestrator.planSelected += _ => laterCallbacks++;
+                    rig.orchestrator.beforePromote += _ => laterCallbacks++;
+                }
+                else
+                {
+                    rig.orchestrator.beforePromote += Leave;
+                    rig.orchestrator.beforePromote += _ => laterCallbacks++;
+                }
+
+                LoseHost(rig, adapter, local, host, other);
+                yield return WaitUntilDone(rig);
+                yield return WaitFrames(3);
+
+                Assert.AreEqual(1, aborted, "Leaving ends the migration once.");
+                Assert.AreEqual(0, failed, "Leaving is not a failed migration.");
+                Assert.AreEqual(0, transitions, "A player who left must not take over the match.");
+                Assert.AreEqual(0, laterCallbacks, "Nothing of the migration runs after the player left.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
         private static IEnumerator WaitUntilDone(OrchestratorRig rig, float seconds = 6f)
         {
             var until = Time.realtimeSinceStartup + seconds;
@@ -4280,6 +4512,51 @@ namespace PurrNet.HostMigration.Tests
                 Assert.AreEqual(answer == "old host", completed.isAuthoritativeHostReconnect);
                 Assert.AreEqual(answered, rig.orchestrator.currentHostPlayer);
                 Assert.AreEqual(term, rig.orchestrator.currentHostTerm);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Transfer_ToAServerOfAnotherMatch_IsNotAccepted()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            HostMigrationPlan completed = null;
+            string failure = null;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var elected = HostMigrationContextFactory.Player(2);
+                var local = HostMigrationContextFactory.Player(5);
+                var stranger = HostMigrationContextFactory.Player(7);
+                rig.orchestrator.migrationCompleted += plan => completed = plan;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.networkTransitionOverride = (_, _) =>
+                {
+                    // The transport found a room, but it is another match.
+                    rig.orchestrator.RecordCurrentHost(stranger, 9, "match-B");
+                    return Task.FromResult(HostMigrationTransitionOutcome.Success("connected"));
+                };
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.RecordLocalPlayer(local);
+                rig.orchestrator.RecordPlayerJoined(host);
+                rig.orchestrator.RecordPlayerJoined(elected);
+                rig.orchestrator.RecordCurrentHost(host, 4, "match-A");
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.Timeout, false);
+
+                yield return WaitUntilDone(rig);
+
+                Assert.IsNull(completed, "the client settled in another match");
+                Assert.IsNotNull(failure);
+                StringAssert.Contains("another match", failure);
+                Assert.AreEqual("match-A", rig.orchestrator.currentSessionId);
+                Assert.AreNotEqual(stranger, rig.orchestrator.currentHostPlayer);
             }
             finally
             {

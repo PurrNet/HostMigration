@@ -7,7 +7,7 @@ player becomes the new host, gives a transport adapter a chance to prepare the r
 The package does not replicate game state. What survives a migration is what PurrNet and your packages keep on the
 promoted peer.
 
-Needs PurrNet `1.27.0-beta.10` or newer.
+Needs PurrNet `1.27.0-beta.14` or newer.
 
 ## Basic setup
 
@@ -219,7 +219,26 @@ can be selected, the adapter cannot prepare a route, or PurrNet cannot promote o
 `Migration Timeout Seconds`. Listen to `migrationFailed` to surface this to gameplay code or UI.
 
 After a graceful COMMIT, clients keep the migration running past that timeout, because the old host is gone either
-way and giving up would strand them.
+way and giving up early would strand them. `Committed Recovery Timeout Seconds` (60 by default) still ends it with
+`migrationFailed`, for example when this player's internet is down; 0 keeps trying until the player leaves. Retries
+wait a little longer each time, up to a second.
+
+## Limits
+
+- Graceful handoff needs READY from every client. One that is too slow (or a modified client that never answers)
+  fails the handoff for everyone. The host can kick it and retry, or just leave, which migrates the unclean way.
+- The host sees every player's reconnect cookie when they log in, as in any PurrNet game. Peers only ever get a hash
+  of it, but a player who hosted once keeps the cookies it saw, and could later reuse one to come back as that
+  player. If players must not trust each other, use an authenticator instead of plain cookies.
+- On the relay, once the host is gone, anyone who can join the room can claim it. Players only follow a winner from
+  their own roster, so an outsider who wins the claim cannot take the match over, but the migration then fails with
+  `migrationFailed`.
+- On UDP and Steam, a migration points the transport at the new host. After the match, set the address and port
+  again before a fresh `StartClient()`; the transport does not go back to the inspector values.
+- `CompositeTransport` is not supported: no adapter recognises it, and the first host loss fails. Use the relay, UDP
+  or Steam transport directly.
+- A dedicated server has no host player to migrate from. Leave the orchestrator out of dedicated-server builds, or
+  every disconnect reports `migrationFailed`.
 
 ## Runtime events
 

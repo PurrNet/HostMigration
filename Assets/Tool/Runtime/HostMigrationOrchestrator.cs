@@ -33,6 +33,11 @@ namespace PurrNet.HostMigration
                                            "host's reconnect grace for retained peers.")]
         private float _migrationTimeoutSeconds = DefaultMigrationTimeoutSeconds;
 
+        [SerializeField, Min(0f), Tooltip("Once a migration cannot go back (the leaving host committed a handoff), " +
+                                          "how long a player keeps trying before it reports migrationFailed. " +
+                                          "0 keeps trying until the player leaves.")]
+        private float _committedRecoveryTimeoutSeconds = 60f;
+
         [Header("Host Handoff")]
         [FormerlySerializedAs("_hostHandoffDisconnectDelaySeconds")]
         [SerializeField, Min(0f)] private float _hostHandoffTimeoutSeconds = 2f;
@@ -70,6 +75,9 @@ namespace PurrNet.HostMigration
         private HostMigrationHandoffCommit _handoffCommit;
         private bool _hasHandoffCommit;
         private bool _handoffPivotedToUnclean;
+
+        // The connection went before this player saw COMMIT, and not because the host said it stops.
+        private bool _handoffLostBeforeCommit;
         private bool _preservedClientStateForHostMigration;
         private ConnectionState _lastObservedClientState = ConnectionState.Disconnected;
         private uint _nextHandoffRequestId = 1;
@@ -266,6 +274,12 @@ namespace PurrNet.HostMigration
         {
             get => _migrationTimeoutSeconds;
             set => _migrationTimeoutSeconds = Mathf.Max(0.1f, value);
+        }
+
+        internal float committedRecoveryTimeoutSeconds
+        {
+            get => _committedRecoveryTimeoutSeconds;
+            set => _committedRecoveryTimeoutSeconds = Mathf.Max(0f, value);
         }
 
         internal float hostHandoffDisconnectDelaySeconds
@@ -737,8 +751,43 @@ namespace PurrNet.HostMigration
             _hasHandoffRequest = true;
         }
 
+        // Set once per migration, so pivoting again after COMMIT does not push it back.
+        private double _committedRecoveryDeadline = double.NaN;
+        private int _migrationRetries;
+
+        private double CommittedRecoveryDeadline()
+        {
+            if (double.IsNaN(_committedRecoveryDeadline))
+            {
+                _committedRecoveryDeadline = _committedRecoveryTimeoutSeconds > 0f
+                    ? Time.realtimeSinceStartupAsDouble + _committedRecoveryTimeoutSeconds
+                    : double.PositiveInfinity;
+            }
+
+            return _committedRecoveryDeadline;
+        }
+
+        // The first retry comes the next frame; after that the wait doubles up to a second, so a relay that is down
+        // is not asked every frame.
+        private IEnumerator WaitBeforeRetry()
+        {
+            var retry = _migrationRetries++;
+            if (retry == 0)
+            {
+                yield return null;
+                yield break;
+            }
+
+            var seconds = Mathf.Min(0.05f * (1 << Mathf.Min(retry - 1, 5)), 1f);
+            var until = Time.realtimeSinceStartupAsDouble + seconds;
+            while (Time.realtimeSinceStartupAsDouble < until)
+                yield return null;
+        }
+
         private IEnumerator RunMigration(bool skipDelay)
         {
+            _committedRecoveryDeadline = double.NaN;
+            _migrationRetries = 0;
             var deadline = Time.realtimeSinceStartupAsDouble + _migrationTimeoutSeconds;
             _migrationCancellation?.Dispose();
             _migrationCancellation = new CancellationTokenSource();
@@ -846,8 +895,22 @@ namespace PurrNet.HostMigration
                     handoffReadyPhaseCompleted = true;
                     // Or right after COMMIT, which cannot be taken back.
                     if (_requiresAuthoritativeCompletion)
-                        deadline = double.PositiveInfinity;
+                        deadline = CommittedRecoveryDeadline();
                     CancelAdapterPreparation(plan, context);
+
+                    // As after an ordinary lost connection, try the old host before electing anyone.
+                    if (_handoffLostBeforeCommit && !_requiresAuthoritativeCompletion && _hasCurrentHostPlayer &&
+                        _transportAdapter && _transportAdapter.returnToHostSeconds > 0f)
+                    {
+                        var returned = new ReturnToHostResult();
+                        yield return TryReturnToHost(CreateCurrentContext(), deadline, returned);
+                        if (returned.plan != null)
+                        {
+                            CompleteMigration(returned.plan, returned.plan.hostTerm);
+                            yield break;
+                        }
+                    }
+
                     goto RetryMigrationAttempt;
                 }
 
@@ -866,7 +929,7 @@ namespace PurrNet.HostMigration
                     // of no return: discard the missing graceful capability and continue via
                     // relay-authoritative unclean recovery instead of restoring the old host.
                     PivotCommittedHandoffWithoutAuthorization();
-                    deadline = double.PositiveInfinity;
+                    deadline = CommittedRecoveryDeadline();
                 }
 
                 var committedHandoff = !_handoffPivotedToUnclean &&
@@ -886,10 +949,11 @@ namespace PurrNet.HostMigration
                 {
                     // The leaving host is now allowed to stop. Transient recovery can no longer
                     // end at the ordinary client deadline without stranding this peer, so retain
-                    // ownership until a relay-authoritative winner is ready or a deterministic
-                    // local configuration error makes recovery impossible.
+                    // ownership until a relay-authoritative winner is ready, a deterministic
+                    // local configuration error makes recovery impossible, or the committed
+                    // recovery timeout passes.
                     _requiresAuthoritativeCompletion = true;
-                    deadline = double.PositiveInfinity;
+                    deadline = CommittedRecoveryDeadline();
                 }
             }
 
@@ -917,7 +981,7 @@ namespace PurrNet.HostMigration
                     Time.realtimeSinceStartupAsDouble < deadline)
                 {
                     PrepareForMigrationRetry(plan, context, handoffReadyPhaseCompleted, false);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
 
@@ -943,7 +1007,7 @@ namespace PurrNet.HostMigration
                     Time.realtimeSinceStartupAsDouble < deadline)
                 {
                     PrepareForMigrationRetry(plan, context, handoffReadyPhaseCompleted, false);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
 
@@ -959,7 +1023,7 @@ namespace PurrNet.HostMigration
                     Time.realtimeSinceStartupAsDouble < deadline)
                 {
                     PrepareForMigrationRetry(plan, context, handoffReadyPhaseCompleted, false);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
 
@@ -975,7 +1039,7 @@ namespace PurrNet.HostMigration
                     Time.realtimeSinceStartupAsDouble < deadline)
                 {
                     PrepareForMigrationRetry(plan, context, handoffReadyPhaseCompleted, false);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
 
@@ -987,23 +1051,28 @@ namespace PurrNet.HostMigration
 
             lastPlan = plan;
             SetActiveMigration(plan, context);
-            if (!TryRaisePlanEvent(planSelected, plan, "planSelected", out failure))
+            if (!TryRaisePlanEvent(planSelected, plan, "planSelected", out failure, out var ended))
             {
-                FinishMigrationFailure(plan, context, failure);
+                if (!ended)
+                    FinishMigrationFailure(plan, context, failure);
                 yield break;
             }
 
             var transitionEvent = plan.shouldPromote ? beforePromote : beforeTransfer;
             var transitionEventName = plan.shouldPromote ? "beforePromote" : "beforeTransfer";
-            if (!TryRaisePlanEvent(transitionEvent, plan, transitionEventName, out failure))
+            if (!TryRaisePlanEvent(transitionEvent, plan, transitionEventName, out failure, out ended))
             {
-                FinishMigrationFailure(plan, context, failure);
+                if (!ended)
+                    FinishMigrationFailure(plan, context, failure);
                 yield break;
             }
 
+            // A committed recovery's deadline is long; one attempt still gets the ordinary timeout.
             var remainingSeconds = double.IsPositiveInfinity(deadline)
                 ? _migrationTimeoutSeconds
                 : Mathf.Max(0.1f, (float)(deadline - Time.realtimeSinceStartupAsDouble));
+            if (_requiresAuthoritativeCompletion)
+                remainingSeconds = Mathf.Min(remainingSeconds, _migrationTimeoutSeconds);
             Task<HostMigrationTransitionOutcome> transitionTask = null;
             string transitionStartFailure = null;
             _hasServerHostState = false;
@@ -1026,7 +1095,7 @@ namespace PurrNet.HostMigration
                 {
                     PrepareForMigrationRetry(plan, context, handoffReadyPhaseCompleted,
                         plan.shouldPromote);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
 
@@ -1108,12 +1177,18 @@ namespace PurrNet.HostMigration
                     transitionResult = HostMigrationTransitionOutcome.Failure(
                         "The connection to the new host was lost right after the transfer.");
                 }
+                else if (_hasServerHostState && IsServerOfAnotherMatch(_serverHostState))
+                {
+                    transitionResult = HostMigrationTransitionOutcome.Failure(
+                        $"The transfer reached a server of another match (session '{_serverHostState.sessionId}', " +
+                        $"this match is '{_activeMigrationContext?.sessionId}'). The transport found the wrong room.");
+                }
                 else if (_hasServerHostState && _requiresAuthoritativeCompletion && _hasHandoffRequest &&
                          _serverHostState.hostPlayer == _handoffRequest.leavingHostPlayer)
                 {
                     // Committed, so that host is leaving: the nominee has not taken the room over yet.
                     PrepareForMigrationRetry(plan, context, false, false);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
                 else if (_hasServerHostState && _serverHostState.hostPlayer != plan.localPlayer &&
@@ -1144,7 +1219,7 @@ namespace PurrNet.HostMigration
                 if (retryTransition && Time.realtimeSinceStartupAsDouble < deadline)
                 {
                     PrepareForMigrationRetry(plan, context, handoffReadyPhaseCompleted, true);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
 
@@ -1226,15 +1301,27 @@ namespace PurrNet.HostMigration
 
         private void CompleteMigration(HostMigrationPlan plan, uint targetHostTerm)
         {
+            // Back with the host that was thought gone (a handoff that never committed marks it departed).
+            if (plan.isAuthoritativeHostReconnect)
+                UnmarkDepartedPlayer(plan.promotedPlayer);
             CompleteClientStatePreservation();
             if (plan.shouldPromote)
                 ConfirmKnownDepartures();
+            // A PREPARE that the host this player just got back to sent meanwhile is a new handoff, not part of
+            // this migration. Keep it: Update starts it once this migration is done, and READY goes out.
+            var keepNewerHandoff = _hasHandoffRequest && !_handoffPivotedToUnclean && plan.shouldTransfer &&
+                                   _handoffRequest.leavingHostPlayer == plan.promotedPlayer &&
+                                   _handoffRequest.nextHostTerm > targetHostTerm;
             CommitSuccessfulMigration(plan, targetHostTerm);
             _hostIsPredicted = plan.shouldTransfer && !_hasServerHostState;
-            ClearHandoffRequest();
-            ClearHandoffAuthorization();
-            ClearHandoffCommit();
-            ClearPendingHandoffAcknowledgement();
+            if (!keepNewerHandoff)
+            {
+                ClearHandoffRequest();
+                ClearHandoffAuthorization();
+                ClearHandoffCommit();
+                ClearPendingHandoffAcknowledgement();
+            }
+
             CaptureSnapshot();
             FinishMigrationSuccess(plan);
         }
@@ -1299,9 +1386,10 @@ namespace PurrNet.HostMigration
 
             lastPlan = plan;
             SetActiveMigration(plan, context);
-            if (!TryRaisePlanEvent(planSelected, plan, "planSelected", out failure))
+            if (!TryRaisePlanEvent(planSelected, plan, "planSelected", out failure, out var ended))
             {
-                FinishHostHandoffFailure(plan, context, failure);
+                if (!ended)
+                    FinishHostHandoffFailure(plan, context, failure);
                 yield break;
             }
 
@@ -1647,7 +1735,9 @@ namespace PurrNet.HostMigration
                 _hasHandoffRequest,
                 _recoveryExcludedPlayers.Count > 0 ? _recoveryExcludedPlayers[^1] : default,
                 _recoveryExcludedPlayers.Count > 0,
-                _currentSessionId, _transportTargetDirectory.ToArray(), _currentHostTerm);
+                _currentSessionId, _transportTargetDirectory.ToArray(), _currentHostTerm,
+                isUncommittedHandoffRecovery: _handoffPivotedToUnclean && _handoffLostBeforeCommit &&
+                                              !_requiresAuthoritativeCompletion);
         }
 
         private PlayerID[] BuildRoster()
@@ -2249,16 +2339,30 @@ namespace PurrNet.HostMigration
         // comes back with a new PlayerID, which looks like a late joiner while its old ID times out on the roster.
         private void WarnIfCookieScopeDropsPlayerIds()
         {
-            if (!_networkManager || _cookieScopeWarnedFor == _networkManager ||
-                _networkManager.cookieScope != CookieScope.LiveWithConnection)
+            if (!_networkManager || _cookieScopeWarnedFor == _networkManager)
                 return;
 
-            _cookieScopeWarnedFor = _networkManager;
-            Debug.LogWarning(
-                $"[HostMigration] NetworkManager '{_networkManager.name}' uses Cookie Scope LiveWithConnection. " +
-                "Host migration reconnects every player, so each one comes back with a new PlayerID and its old " +
-                "ID waits on the roster until it times out. Use LiveWithProcess or StorePersistently to keep " +
-                "PlayerIDs across a migration.", this);
+            if (_networkManager.cookieScope == CookieScope.LiveWithConnection)
+            {
+                _cookieScopeWarnedFor = _networkManager;
+                Debug.LogWarning(
+                    $"[HostMigration] NetworkManager '{_networkManager.name}' uses Cookie Scope LiveWithConnection. " +
+                    "Host migration reconnects every player, so each one except the new host comes back with a new " +
+                    "PlayerID and its old ID waits on the roster until it times out. Use LiveWithProcess or " +
+                    "StorePersistently to keep PlayerIDs across a migration.", this);
+                return;
+            }
+
+            var rules = _networkManager.networkRules;
+            if (rules && !rules.ShouldSharePlayerCookiesWithPeers())
+            {
+                _cookieScopeWarnedFor = _networkManager;
+                Debug.LogWarning(
+                    $"[HostMigration] NetworkManager '{_networkManager.name}': Share Player Cookies With Peers is " +
+                    "off, so the new host cannot recognise returning players. Each one except the new host comes " +
+                    "back with a new PlayerID and loses what it owned. Turn it on in Network Rules > Host Migration " +
+                    "Rules.", this);
+            }
         }
 
         private void UnbindNetworkManager()
@@ -2617,8 +2721,12 @@ namespace PurrNet.HostMigration
                 EndMigration("This player left during the host migration.");
         }
 
+        // Counts migrations ended from outside the running coroutine, which keeps running until its next yield.
+        private int _migrationRun;
+
         private void EndMigration(string reason)
         {
+            _migrationRun++;
             if (_preparationWorker != null)
             {
                 StopCoroutine(_preparationWorker);
@@ -2671,6 +2779,12 @@ namespace PurrNet.HostMigration
 
             _serverHostState = state;
             _hasServerHostState = true;
+
+            // A transfer that reached a server of another match (the transport found the wrong room): its host and
+            // session are not this match's. The migration sees the mismatch and fails the transfer.
+            if (IsServerOfAnotherMatch(state))
+                return;
+
             if (_hostIsPredicted)
             {
                 _hostIsPredicted = false;
@@ -2678,6 +2792,14 @@ namespace PurrNet.HostMigration
             }
 
             RecordAuthoritativeHost(state.hostPlayer, state.term, false, state.sessionId);
+        }
+
+        private bool IsServerOfAnotherMatch(HostMigrationHostState state)
+        {
+            var expected = _activeMigrationContext?.sessionId;
+            return _migrationActive && !string.IsNullOrWhiteSpace(expected) &&
+                   !string.IsNullOrWhiteSpace(state.sessionId) &&
+                   !string.Equals(state.sessionId.Trim(), expected.Trim(), StringComparison.Ordinal);
         }
 
         internal void RecordTransportTargetSnapshot(PlayerID sender,
@@ -2729,7 +2851,13 @@ namespace PurrNet.HostMigration
                      (RequiresLocalHandoffAuthorization() &&
                       !HasMatchingHandoffAuthorization())) &&
                     !_handoffPivotedToUnclean)
+                {
+                    // Without COMMIT this may be this player's own connection: the host may have aborted and still
+                    // be hosting. A host that stops says so.
+                    _handoffLostBeforeCommit = !HasMatchingHandoffCommit() &&
+                                               info.reason != DisconnectReason.ServerRequest;
                     PivotGracefulHandoffToUncleanLoss();
+                }
                 return;
             }
 
@@ -3349,6 +3477,7 @@ namespace PurrNet.HostMigration
             _handoffRequest = default;
             _hasHandoffRequest = false;
             _handoffPivotedToUnclean = false;
+            _handoffLostBeforeCommit = false;
         }
 
         private void ClearHandoffAuthorization()
@@ -4104,13 +4233,16 @@ namespace PurrNet.HostMigration
             }
         }
 
+        // ended: a callback ended this migration itself (the player left), so the caller stops without reporting more.
         private bool TryRaisePlanEvent(Action<HostMigrationPlan> handlers, HostMigrationPlan plan,
-            string eventName, out string failure)
+            string eventName, out string failure, out bool ended)
         {
             failure = null;
+            ended = false;
             if (handlers == null)
                 return true;
 
+            var run = _migrationRun;
             foreach (Action<HostMigrationPlan> callback in handlers.GetInvocationList())
             {
                 try
@@ -4121,6 +4253,12 @@ namespace PurrNet.HostMigration
                 {
                     failure ??= $"Host migration {eventName} callback failed: {e.Message}";
                     Debug.LogException(e, this);
+                }
+
+                if (run != _migrationRun || !_migrationActive)
+                {
+                    ended = true;
+                    return false;
                 }
             }
 
