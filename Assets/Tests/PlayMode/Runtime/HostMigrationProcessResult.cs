@@ -22,6 +22,8 @@ namespace PurrNet.HostMigration.Tests.PlayMode
         public int handoffCount;
         public int plansSelected;
         public int promotions;
+        // This process behaved as a browser (WebGL) build.
+        public bool simulatedBrowser;
         public int transfers;
         public int handoffsStarted;
         public int migrationsCompleted;
