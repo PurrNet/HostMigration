@@ -1,13 +1,13 @@
 {
+  "repositoryUrl": "https://github.com/PurrNet/HostMigration.git",
   "branches": [
     {
-      "name": "release",
-      "channel": "latest",
-      "type": "release"
+      "name": "release"
     },
     {
       "name": "dev",
-      "prerelease": "beta"
+      "channel": "preview",
+      "prerelease": "preview"
     }
   ],
   "plugins": [
@@ -37,7 +37,7 @@
     ["@iam1337/create-unitypackage", {
       "packageRoot": "Assets/Tool",
       "projectRoot": "./",
-      "output": "PurrNet_Tool_${nextRelease.version}.unitypackage"
+      "output": "PurrNet_HostMigration_${nextRelease.version}.unitypackage"
     }],
     ["@semantic-release/git", {
         "assets": ["Assets/Tool/package.json", "Assets/Tool/CHANGELOG.md"],
@@ -45,7 +45,7 @@
     }],
     ["@semantic-release/github", {
       "assets": [
-        {"path": "PurrNet_Tool_${nextRelease.version}.unitypackage", "label": "PurrNet_Tool_${nextRelease.version}.unitypackage"}
+        {"path": "PurrNet_HostMigration_${nextRelease.version}.unitypackage", "label": "PurrNet Host Migration ${nextRelease.version}.unitypackage"}
       ]
     }]
   ]

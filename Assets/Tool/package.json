@@ -1,0 +1,21 @@
+{
+  "name": "dev.purrnet.host-migration",
+  "version": "1.0.0-preview.13",
+  "license": "MIT",
+  "displayName": "PurrNet Host Migration",
+  "description": "Transport-agnostic host migration orchestration helpers for PurrNet.",
+  "author": {
+    "name": "PurrNet Team",
+    "url": "https://purrnet.dev/"
+  },
+  "hideInEditor": false,
+  "keywords": [
+    "purrnet",
+    "networking",
+    "multiplayer",
+    "host-migration"
+  ],
+  "dependencies": {
+    "dev.purrnet.purrnet": "1.27.0-beta.14"
+  }
+}

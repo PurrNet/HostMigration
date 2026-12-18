@@ -1,0 +1,20 @@
+{
+    "name": "PurrNet.HostMigration.Tests.PlayMode.Editor",
+    "rootNamespace": "PurrNet.HostMigration.Tests.PlayMode.Editor",
+    "references": [
+        "PurrNet.HostMigration.Runtime",
+        "PurrNet.HostMigration.Tests.PlayMode",
+        "PurrNet.Runtime"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
