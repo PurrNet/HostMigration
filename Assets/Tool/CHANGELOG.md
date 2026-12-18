@@ -1,3 +1,36 @@
+# 1.0.0 (2026-12-18)
+
+
+### Bug Fixes
+
+* a handoff that starts while a client returns to its host is still answered ([61f8874](https://github.com/PurrNet/HostMigration/commit/61f88749466c7a9e85bd21d17a371aca28e9d520))
+* a kicked client leaves instead of starting a host migration ([3979866](https://github.com/PurrNet/HostMigration/commit/39798669b22bcb81406195c510f57d467663a828))
+* a player that loses its connection before COMMIT tries the host first ([f69858e](https://github.com/PurrNet/HostMigration/commit/f69858e089a9c6e0bb768187a205a4d44e6f2fa1))
+* a recovery after COMMIT backs off and ends at its own timeout ([7ec00ce](https://github.com/PurrNet/HostMigration/commit/7ec00ce09dad05605b901f7b1719fcb0e2b0cfaa))
+* a transfer that reaches a server of another match fails instead of joining it ([894d365](https://github.com/PurrNet/HostMigration/commit/894d36572d87fc0fa3561bd817d3ada6294587d0))
+* abandoned relay migrations no longer leave an entry behind ([8c0c379](https://github.com/PurrNet/HostMigration/commit/8c0c379803d9073d753743116f5cae6a238c7284))
+* build against PurrNet dev and use its host migration, roster, peer route and relay claim APIs ([51a992f](https://github.com/PurrNet/HostMigration/commit/51a992f4920b6eb0cbccf60382b2d7dcf2ebb57a))
+* clear the cached host, term and roster when a new session starts so a former host migrates on a later host loss ([4f713ea](https://github.com/PurrNet/HostMigration/commit/4f713eab26472a2e68b544bcef1d7d43d6024484))
+* depend on PurrNet 1.26.0-beta.6 ([b3caefd](https://github.com/PurrNet/HostMigration/commit/b3caefdc4a9d4d25235581ba79944571b7847ed0))
+* first attempt at the orchestration ([6bd4edf](https://github.com/PurrNet/HostMigration/commit/6bd4edfb9d42f7f2d2e1e8282082114d16407bc5))
+* follow runtime transport swaps, keep reconnecting peers on the promoted roster, stop a leaving peer-route host at commit, and ignore a host's own disconnect ([e938cda](https://github.com/PurrNet/HostMigration/commit/e938cda90c6d2b8ef06d5ebd8be8ea3d1cf81670))
+* leaving from a migration callback ends it once, and warn when player cookies are not shared ([d738c21](https://github.com/PurrNet/HostMigration/commit/d738c2150c308fdc9d171045188acb15540bb836))
+* leaving or being kicked ends a running migration, and an elected player that cannot host makes way for the next ([8df3621](https://github.com/PurrNet/HostMigration/commit/8df3621a7cc7ded5be6f1db5bd61eddc3bf620a9))
+* migrations recover when the elected player, the plan or the relay claim turns out wrong ([87b72ae](https://github.com/PurrNet/HostMigration/commit/87b72aee2b647862e245eaec16fd54c59527f82d))
+* relay migrations follow only players of the match, survive a failed refresh, and a stalled host follows the winner ([ddc0217](https://github.com/PurrNet/HostMigration/commit/ddc02170f2dd190f549a6a3baf695a8bc0504ccd))
+* relay migrations survive refused authorizations, failed room reads and slow direct connections ([7bc0d65](https://github.com/PurrNet/HostMigration/commit/7bc0d65d4ba7d1241951c614ae4139c6430bbebc))
+* require PurrNet 1.26.0, the first stable version that reports kicks ([3d1a116](https://github.com/PurrNet/HostMigration/commit/3d1a1168c289955af884fadae8613483ec6e4f5a))
+* require PurrNet 1.27.0-beta.10 ([0aa618d](https://github.com/PurrNet/HostMigration/commit/0aa618dcbaac073661942ee9a058d40cc5898569))
+* require PurrNet 1.27.0-beta.14 ([916343e](https://github.com/PurrNet/HostMigration/commit/916343e68c4cff4f21cc3329c134da4fbf87a0ee))
+* require PurrNet 1.27.0-beta.5, where a second handoff over the relay works ([1d031a1](https://github.com/PurrNet/HostMigration/commit/1d031a1c63615464b661cb0e0866107a7a912513))
+* UDP and Steam players return to a host that is still there, and elect the next player when one never comes up ([07f1c6f](https://github.com/PurrNet/HostMigration/commit/07f1c6fe9354b4f950128c44f54080bd7f633cad))
+* valentin is an idiot ([7caf679](https://github.com/PurrNet/HostMigration/commit/7caf679774717b4a29bac1d120d2943ac839aa47))
+
+
+### Features
+
+* warn when cookies live with the connection and add migrationHostReady for a promoted host that is back as host ([a3c4b1d](https://github.com/PurrNet/HostMigration/commit/a3c4b1d08a3c0fb48a98fdc5f31d7230634f656e))
+
 # [1.0.0-preview.13](https://github.com/PurrNet/HostMigration/compare/v1.0.0-preview.12...v1.0.0-preview.13) (2026-12-18)
 
 
