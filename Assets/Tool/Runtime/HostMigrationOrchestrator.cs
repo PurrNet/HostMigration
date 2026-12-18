@@ -33,6 +33,11 @@ namespace PurrNet.HostMigration
                                            "host's reconnect grace for retained peers.")]
         private float _migrationTimeoutSeconds = DefaultMigrationTimeoutSeconds;
 
+        [SerializeField, Min(0f), Tooltip("Once a migration cannot go back (the leaving host committed a handoff), " +
+                                          "how long a player keeps trying before it reports migrationFailed. " +
+                                          "0 keeps trying until the player leaves.")]
+        private float _committedRecoveryTimeoutSeconds = 60f;
+
         [Header("Host Handoff")]
         [FormerlySerializedAs("_hostHandoffDisconnectDelaySeconds")]
         [SerializeField, Min(0f)] private float _hostHandoffTimeoutSeconds = 2f;
@@ -266,6 +271,12 @@ namespace PurrNet.HostMigration
         {
             get => _migrationTimeoutSeconds;
             set => _migrationTimeoutSeconds = Mathf.Max(0.1f, value);
+        }
+
+        internal float committedRecoveryTimeoutSeconds
+        {
+            get => _committedRecoveryTimeoutSeconds;
+            set => _committedRecoveryTimeoutSeconds = Mathf.Max(0f, value);
         }
 
         internal float hostHandoffDisconnectDelaySeconds
@@ -737,8 +748,43 @@ namespace PurrNet.HostMigration
             _hasHandoffRequest = true;
         }
 
+        // Set once per migration, so pivoting again after COMMIT does not push it back.
+        private double _committedRecoveryDeadline = double.NaN;
+        private int _migrationRetries;
+
+        private double CommittedRecoveryDeadline()
+        {
+            if (double.IsNaN(_committedRecoveryDeadline))
+            {
+                _committedRecoveryDeadline = _committedRecoveryTimeoutSeconds > 0f
+                    ? Time.realtimeSinceStartupAsDouble + _committedRecoveryTimeoutSeconds
+                    : double.PositiveInfinity;
+            }
+
+            return _committedRecoveryDeadline;
+        }
+
+        // The first retry comes the next frame; after that the wait doubles up to a second, so a relay that is down
+        // is not asked every frame.
+        private IEnumerator WaitBeforeRetry()
+        {
+            var retry = _migrationRetries++;
+            if (retry == 0)
+            {
+                yield return null;
+                yield break;
+            }
+
+            var seconds = Mathf.Min(0.05f * (1 << Mathf.Min(retry - 1, 5)), 1f);
+            var until = Time.realtimeSinceStartupAsDouble + seconds;
+            while (Time.realtimeSinceStartupAsDouble < until)
+                yield return null;
+        }
+
         private IEnumerator RunMigration(bool skipDelay)
         {
+            _committedRecoveryDeadline = double.NaN;
+            _migrationRetries = 0;
             var deadline = Time.realtimeSinceStartupAsDouble + _migrationTimeoutSeconds;
             _migrationCancellation?.Dispose();
             _migrationCancellation = new CancellationTokenSource();
@@ -846,7 +892,7 @@ namespace PurrNet.HostMigration
                     handoffReadyPhaseCompleted = true;
                     // Or right after COMMIT, which cannot be taken back.
                     if (_requiresAuthoritativeCompletion)
-                        deadline = double.PositiveInfinity;
+                        deadline = CommittedRecoveryDeadline();
                     CancelAdapterPreparation(plan, context);
                     goto RetryMigrationAttempt;
                 }
@@ -866,7 +912,7 @@ namespace PurrNet.HostMigration
                     // of no return: discard the missing graceful capability and continue via
                     // relay-authoritative unclean recovery instead of restoring the old host.
                     PivotCommittedHandoffWithoutAuthorization();
-                    deadline = double.PositiveInfinity;
+                    deadline = CommittedRecoveryDeadline();
                 }
 
                 var committedHandoff = !_handoffPivotedToUnclean &&
@@ -886,10 +932,11 @@ namespace PurrNet.HostMigration
                 {
                     // The leaving host is now allowed to stop. Transient recovery can no longer
                     // end at the ordinary client deadline without stranding this peer, so retain
-                    // ownership until a relay-authoritative winner is ready or a deterministic
-                    // local configuration error makes recovery impossible.
+                    // ownership until a relay-authoritative winner is ready, a deterministic
+                    // local configuration error makes recovery impossible, or the committed
+                    // recovery timeout passes.
                     _requiresAuthoritativeCompletion = true;
-                    deadline = double.PositiveInfinity;
+                    deadline = CommittedRecoveryDeadline();
                 }
             }
 
@@ -917,7 +964,7 @@ namespace PurrNet.HostMigration
                     Time.realtimeSinceStartupAsDouble < deadline)
                 {
                     PrepareForMigrationRetry(plan, context, handoffReadyPhaseCompleted, false);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
 
@@ -943,7 +990,7 @@ namespace PurrNet.HostMigration
                     Time.realtimeSinceStartupAsDouble < deadline)
                 {
                     PrepareForMigrationRetry(plan, context, handoffReadyPhaseCompleted, false);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
 
@@ -959,7 +1006,7 @@ namespace PurrNet.HostMigration
                     Time.realtimeSinceStartupAsDouble < deadline)
                 {
                     PrepareForMigrationRetry(plan, context, handoffReadyPhaseCompleted, false);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
 
@@ -975,7 +1022,7 @@ namespace PurrNet.HostMigration
                     Time.realtimeSinceStartupAsDouble < deadline)
                 {
                     PrepareForMigrationRetry(plan, context, handoffReadyPhaseCompleted, false);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
 
@@ -1003,9 +1050,12 @@ namespace PurrNet.HostMigration
                 yield break;
             }
 
+            // A committed recovery's deadline is long; one attempt still gets the ordinary timeout.
             var remainingSeconds = double.IsPositiveInfinity(deadline)
                 ? _migrationTimeoutSeconds
                 : Mathf.Max(0.1f, (float)(deadline - Time.realtimeSinceStartupAsDouble));
+            if (_requiresAuthoritativeCompletion)
+                remainingSeconds = Mathf.Min(remainingSeconds, _migrationTimeoutSeconds);
             Task<HostMigrationTransitionOutcome> transitionTask = null;
             string transitionStartFailure = null;
             _hasServerHostState = false;
@@ -1028,7 +1078,7 @@ namespace PurrNet.HostMigration
                 {
                     PrepareForMigrationRetry(plan, context, handoffReadyPhaseCompleted,
                         plan.shouldPromote);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
 
@@ -1115,7 +1165,7 @@ namespace PurrNet.HostMigration
                 {
                     // Committed, so that host is leaving: the nominee has not taken the room over yet.
                     PrepareForMigrationRetry(plan, context, false, false);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
                 else if (_hasServerHostState && _serverHostState.hostPlayer != plan.localPlayer &&
@@ -1146,7 +1196,7 @@ namespace PurrNet.HostMigration
                 if (retryTransition && Time.realtimeSinceStartupAsDouble < deadline)
                 {
                     PrepareForMigrationRetry(plan, context, handoffReadyPhaseCompleted, true);
-                    yield return null;
+                    yield return WaitBeforeRetry();
                     goto RetryMigrationAttempt;
                 }
 

@@ -1875,6 +1875,45 @@ namespace PurrNet.HostMigration.Tests
             }
         }
 
+        [UnityTest]
+        public IEnumerator CommittedRecovery_BacksOff_AndFailsAtItsOwnTimeout()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            string failure = null;
+            try
+            {
+                var leavingHost = HostMigrationContextFactory.Player(1);
+                var localPlayer = HostMigrationContextFactory.Player(2);
+                adapter.promotionPreparationFailure = "relay unreachable";
+                adapter.retryFailedPreparations = true;
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.migrationTimeoutSeconds = 0.1f;
+                rig.orchestrator.committedRecoveryTimeoutSeconds = 1f;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.RecordLocalPlayer(localPlayer);
+                rig.orchestrator.RecordPlayerJoined(leavingHost);
+                rig.orchestrator.RecordCurrentHost(leavingHost, 4);
+
+                var request = new HostMigrationHandoffRequest(42, leavingHost, localPlayer, 5, true);
+                rig.orchestrator.RecordHandoffMessage(leavingHost, request, false);
+                rig.orchestrator.RecordHandoffCommit(new HostMigrationHandoffCommit(42, leavingHost, localPlayer, 5));
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.Timeout, false);
+
+                yield return WaitUntilDone(rig, 5f);
+
+                Assert.IsNotNull(failure, "A recovery that cannot reach the relay must end and say so.");
+                Assert.Less(adapter.promotionPreparationCount, 20,
+                    "A failing relay is retried with a growing delay, not every frame.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
         [Test]
         public void CommittedHandoffIgnoresLateCorrelatedAbort()
         {
