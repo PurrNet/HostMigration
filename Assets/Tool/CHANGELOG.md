@@ -1,3 +1,10 @@
+# [1.1.0-preview.1](https://github.com/PurrNet/HostMigration/compare/v1.0.0...v1.1.0-preview.1) (2026-12-18)
+
+
+### Features
+
+* never elect players that cannot host, such as browser players without the relay ([455dfe5](https://github.com/PurrNet/HostMigration/commit/455dfe588f53658fe73b817ba5b8cacc70482a6f))
+
 # 1.0.0 (2026-12-18)
 
 
