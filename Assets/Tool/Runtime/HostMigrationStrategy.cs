@@ -6,6 +6,9 @@ namespace PurrNet.HostMigration
     {
         public abstract bool TrySelectPromotedPlayer(HostMigrationContext context, out PlayerID promotedPlayer);
 
+        /// <summary>
+        /// Selects the human player with the lowest ID that can host (see <see cref="HostMigrationContext.CanHost"/>).
+        /// </summary>
         public static bool TrySelectLowestClientPlayer(HostMigrationContext context, out PlayerID promotedPlayer)
         {
             promotedPlayer = default;
@@ -17,7 +20,7 @@ namespace PurrNet.HostMigration
             {
                 var player = context.players[i];
 
-                if (player.isServer || player.isBot)
+                if (!context.CanHost(player))
                     continue;
 
                 if (promotedPlayer.isServer || player.id.value < promotedPlayer.id.value)

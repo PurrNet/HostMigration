@@ -6,6 +6,7 @@ using PurrNet.Transports;
 [assembly: InternalsVisibleTo("PurrNet.HostMigration.Tests.EditMode")]
 [assembly: InternalsVisibleTo("PurrNet.HostMigration.Tests.PlayMode.Editor")]
 [assembly: InternalsVisibleTo("PurrNet.HostMigration.Tests.Live")]
+[assembly: InternalsVisibleTo("PurrNet.HostMigration.Tests.PlayMode")]
 
 namespace PurrNet.HostMigration
 {
@@ -13,6 +14,7 @@ namespace PurrNet.HostMigration
     {
         private readonly PlayerID[] _players;
         private readonly HostMigrationTransportTargetRecord[] _transportTargets;
+        private readonly PlayerID[] _playersThatCannotHost;
 
         internal HostMigrationContext(NetworkManager networkManager, PlayerID localPlayer,
             bool hasLocalPlayer, PlayerID[] players, bool wasHost,
@@ -28,8 +30,12 @@ namespace PurrNet.HostMigration
             string sessionId = null,
             HostMigrationTransportTargetRecord[] transportTargets = null,
             uint authoritativeHostTerm = 0,
-            bool isUncommittedHandoffRecovery = false)
+            bool isUncommittedHandoffRecovery = false,
+            PlayerID[] playersThatCannotHost = null)
         {
+            _playersThatCannotHost = playersThatCannotHost == null || playersThatCannotHost.Length == 0
+                ? Array.Empty<PlayerID>()
+                : (PlayerID[])playersThatCannotHost.Clone();
             this.isUncommittedHandoffRecovery = isUncommittedHandoffRecovery;
             this.networkManager = networkManager;
             this.localPlayer = localPlayer;
@@ -149,6 +155,30 @@ namespace PurrNet.HostMigration
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Players that cannot host, such as browser players when the transport has no relay: a browser cannot
+        /// accept connections. The built-in election skips them; a custom strategy should too.
+        /// </summary>
+        public IReadOnlyList<PlayerID> playersThatCannotHost => _playersThatCannotHost;
+
+        /// <summary>
+        /// True for a human player that can host. False for the server, bots and
+        /// <see cref="playersThatCannotHost"/>.
+        /// </summary>
+        public bool CanHost(PlayerID player)
+        {
+            if (player.isServer || player.isBot)
+                return false;
+
+            for (int i = 0; i < _playersThatCannotHost.Length; i++)
+            {
+                if (_playersThatCannotHost[i] == player)
+                    return false;
+            }
+
+            return true;
         }
 
         public bool ContainsEligiblePlayer(PlayerID player)

@@ -39,6 +39,9 @@ namespace PurrNet.HostMigration.Tests.PlayMode
 
         // Lost host only: the first elected player dies as well, right after it claimed the room.
         public bool killElected;
+
+        // Behave as a browser (WebGL) build: it can host only through the relay.
+        public bool simulateBrowser;
         public string scenario = ScenarioHandoff;
         public string firstLeave = LeaveHandoff;
         public string secondLeave = LeaveHandoff;
@@ -91,6 +94,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode
                 args.scenario = scenario;
 
             args.killElected = Array.IndexOf(Environment.GetCommandLineArgs(), "-hm-killElected") >= 0;
+            args.simulateBrowser = Array.IndexOf(Environment.GetCommandLineArgs(), "-hm-browser") >= 0;
 
             if (TryGetArgument("-hm-firstLeave", out var firstLeave))
                 args.firstLeave = firstLeave;

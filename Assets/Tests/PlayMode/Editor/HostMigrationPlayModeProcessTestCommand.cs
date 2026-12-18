@@ -99,6 +99,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                 else
                     ValidateResults(resultFiles, coordinationPath, handoffs, clientCount, scenario,
                         cookieScope != CookieScope.LiveWithConnection);
+                ValidateBrowsers(resultFiles, useRelay, GetIntArgument("-hostMigrationProcessBrowsers", 0));
                 ValidateHostReady(resultFiles);
                 ValidateProcessLogs(resultsRoot, cookieScope == CookieScope.LiveWithConnection);
                 UnityEngine.Debug.Log($"Host migration process PlayMode harness passed. Results: {resultsRoot}");
@@ -339,7 +340,10 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
                 $"-hm-maxHandoffs {handoffs} -hm-port {port} -hm-host 127.0.0.1 " +
                 $"-hm-connectTimeout {processConnectTimeout} -hm-migrationTimeout {processMigrationTimeout} -hm-settleSeconds 1 " +
                 $"-hm-coordination \"{coordinationPath}\" -hm-results \"{resultPath}\"" +
-                (HasArgument("-hostMigrationProcessKillElected") ? " -hm-killElected" : "");
+                (HasArgument("-hostMigrationProcessKillElected") ? " -hm-killElected" : "") +
+                (clientIndex >= 0 && clientIndex < GetIntArgument("-hostMigrationProcessBrowsers", 0)
+                    ? " -hm-browser"
+                    : "");
 
             return Process.Start(new ProcessStartInfo
             {
@@ -506,6 +510,45 @@ namespace PurrNet.HostMigration.Tests.PlayMode.Editor
 
             if (host == null || host == "<none>" || string.IsNullOrEmpty(session))
                 throw new InvalidOperationException($"The survivors know no host ({host}) or session ('{session}').");
+        }
+
+        // -hostMigrationProcessBrowsers n: clients 0 to n-1 behave as browser (WebGL) builds. Without the relay they
+        // must never host and must still end up in the match; with it, a browser player must have hosted.
+        private static void ValidateBrowsers(List<string> resultFiles, bool useRelay, int browsers)
+        {
+            if (browsers <= 0)
+                return;
+
+            var browserPromotions = 0;
+            var browserResults = 0;
+            for (int i = 0; i < resultFiles.Count; i++)
+            {
+                if (!File.Exists(resultFiles[i]))
+                    continue;
+
+                var result = ReadResult(resultFiles[i]);
+                if (!result.simulatedBrowser)
+                    continue;
+
+                browserResults++;
+                browserPromotions += result.promotions;
+                var name = Path.GetFileNameWithoutExtension(resultFiles[i]);
+                if (!useRelay && result.promotions > 0)
+                    throw new InvalidOperationException(
+                        $"{name} is a browser player and hosted without the relay: {result.message}");
+                // A player that handed the host off leaves the match.
+                if (!result.isClient && result.handoffsStarted == 0)
+                    throw new InvalidOperationException($"{name} (browser) is no longer in the match: {result.message}");
+            }
+
+            if (browserResults == 0)
+                throw new InvalidOperationException("No process ran as a browser player.");
+
+            if (useRelay && browserPromotions == 0)
+                throw new InvalidOperationException("No browser player hosted through the relay.");
+
+            UnityEngine.Debug.Log($"Browser players: {browserResults}, hosted {browserPromotions} time(s) " +
+                                  (useRelay ? "through the relay." : "(none: no relay)."));
         }
 
         // Every process passed its own checks; nobody migrated and the host is the only host.

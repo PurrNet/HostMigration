@@ -109,6 +109,10 @@ namespace PurrNet.HostMigration.Tests.PlayMode
             Directory.CreateDirectory(_args.coordinationPath);
             Directory.CreateDirectory(Path.GetDirectoryName(_args.resultsPath) ?? ".");
 
+            // A browser build: it can host only through the relay.
+            _orchestrator.simulateBrowserForTests = _args.simulateBrowser;
+            Debug.Log($"[HM Process] browser={_args.simulateBrowser}, canHost={_orchestrator.canHost}");
+
             ConfigureTransport();
             SubscribeOrchestrator();
             StartCoroutine(_args.scenario == HostMigrationProcessArgs.ScenarioRejoin ? RunRejoin() :
@@ -1075,6 +1079,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode
                 handoffCount = _args != null ? ReadHandoffCount() : 0,
                 plansSelected = _plansSelected,
                 promotions = _promotions,
+                simulatedBrowser = _args != null && _args.simulateBrowser,
                 transfers = _transfers,
                 handoffsStarted = _handoffsStarted,
                 migrationsCompleted = _migrationsCompleted,
