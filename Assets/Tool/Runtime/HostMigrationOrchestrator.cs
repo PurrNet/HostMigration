@@ -1177,6 +1177,12 @@ namespace PurrNet.HostMigration
                     transitionResult = HostMigrationTransitionOutcome.Failure(
                         "The connection to the new host was lost right after the transfer.");
                 }
+                else if (_hasServerHostState && IsServerOfAnotherMatch(_serverHostState))
+                {
+                    transitionResult = HostMigrationTransitionOutcome.Failure(
+                        $"The transfer reached a server of another match (session '{_serverHostState.sessionId}', " +
+                        $"this match is '{_activeMigrationContext?.sessionId}'). The transport found the wrong room.");
+                }
                 else if (_hasServerHostState && _requiresAuthoritativeCompletion && _hasHandoffRequest &&
                          _serverHostState.hostPlayer == _handoffRequest.leavingHostPlayer)
                 {
@@ -2773,6 +2779,12 @@ namespace PurrNet.HostMigration
 
             _serverHostState = state;
             _hasServerHostState = true;
+
+            // A transfer that reached a server of another match (the transport found the wrong room): its host and
+            // session are not this match's. The migration sees the mismatch and fails the transfer.
+            if (IsServerOfAnotherMatch(state))
+                return;
+
             if (_hostIsPredicted)
             {
                 _hostIsPredicted = false;
@@ -2780,6 +2792,14 @@ namespace PurrNet.HostMigration
             }
 
             RecordAuthoritativeHost(state.hostPlayer, state.term, false, state.sessionId);
+        }
+
+        private bool IsServerOfAnotherMatch(HostMigrationHostState state)
+        {
+            var expected = _activeMigrationContext?.sessionId;
+            return _migrationActive && !string.IsNullOrWhiteSpace(expected) &&
+                   !string.IsNullOrWhiteSpace(state.sessionId) &&
+                   !string.Equals(state.sessionId.Trim(), expected.Trim(), StringComparison.Ordinal);
         }
 
         internal void RecordTransportTargetSnapshot(PlayerID sender,

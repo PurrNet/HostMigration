@@ -4521,6 +4521,51 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [UnityTest]
+        public IEnumerator Transfer_ToAServerOfAnotherMatch_IsNotAccepted()
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            HostMigrationPlan completed = null;
+            string failure = null;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var elected = HostMigrationContextFactory.Player(2);
+                var local = HostMigrationContextFactory.Player(5);
+                var stranger = HostMigrationContextFactory.Player(7);
+                rig.orchestrator.migrationCompleted += plan => completed = plan;
+                rig.orchestrator.migrationFailed += reason => failure = reason;
+                rig.orchestrator.networkTransitionOverride = (_, _) =>
+                {
+                    // The transport found a room, but it is another match.
+                    rig.orchestrator.RecordCurrentHost(stranger, 9, "match-B");
+                    return Task.FromResult(HostMigrationTransitionOutcome.Success("connected"));
+                };
+                rig.orchestrator.transportAdapter = adapter;
+                rig.orchestrator.migrationDelaySeconds = 0f;
+                rig.orchestrator.RecordLocalPlayer(local);
+                rig.orchestrator.RecordPlayerJoined(host);
+                rig.orchestrator.RecordPlayerJoined(elected);
+                rig.orchestrator.RecordCurrentHost(host, 4, "match-A");
+                rig.orchestrator.RecordClientConnectionState(ConnectionState.Connected);
+                rig.orchestrator.RecordTransportDisconnected(new Connection(1), DisconnectReason.Timeout, false);
+
+                yield return WaitUntilDone(rig);
+
+                Assert.IsNull(completed, "the client settled in another match");
+                Assert.IsNotNull(failure);
+                StringAssert.Contains("another match", failure);
+                Assert.AreEqual("match-A", rig.orchestrator.currentSessionId);
+                Assert.AreNotEqual(stranger, rig.orchestrator.currentHostPlayer);
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
+            }
+        }
+
+        [UnityTest]
         public IEnumerator Handoff_ReachingTheLeavingHostAgain_StillGoesToTheNominee()
         {
             var rig = OrchestratorRig.Create();
