@@ -18,6 +18,7 @@ namespace PurrNet.HostMigration.Tests.PlayMode
         private string _failure;
         private int _plansSelected;
         private int _promotions;
+        private string _firstLocalPlayer;
         private int _transfers;
         private int _handoffsStarted;
         private int _migrationsCompleted;
@@ -140,7 +141,10 @@ namespace PurrNet.HostMigration.Tests.PlayMode
                     WriteCoordinationFile(HostMigrationProcessArgs.HostListeningFile, DescribeState());
             };
             _networkManager.onLocalPlayerReceivedID += player =>
+            {
+                _firstLocalPlayer ??= player.ToString();
                 Debug.Log($"[HM Process] localPlayer={player}: {DescribeState()}");
+            };
             _networkManager.onPlayerJoined += (player, isReconnect, asServer) =>
             {
                 _lastMigrationActivityAt = Time.realtimeSinceStartup;
@@ -862,9 +866,10 @@ namespace PurrNet.HostMigration.Tests.PlayMode
                    !_orchestrator.isMigrating;
         }
 
+        // Exactly: a player listed twice, or one that left and is still listed, is a broken roster.
         private bool HasExpectedActivePlayers()
         {
-            return _networkManager.playerCount >= ExpectedActivePlayerCount();
+            return _networkManager.playerCount == ExpectedActivePlayerCount();
         }
 
         private int ExpectedActivePlayerCount()
@@ -1057,6 +1062,11 @@ namespace PurrNet.HostMigration.Tests.PlayMode
                 role = _args != null ? _args.role.ToString() : "<unloaded>",
                 clientIndex = _args != null ? _args.clientIndex : -1,
                 localPlayer = _networkManager && _networkManager.isLocalPlayerReady ? _networkManager.localPlayer.ToString() : "<none>",
+                firstLocalPlayer = _firstLocalPlayer ?? "<none>",
+                hostPlayer = _orchestrator && _orchestrator.currentHostPlayer.id.value != 0
+                    ? _orchestrator.currentHostPlayer.ToString()
+                    : "<none>",
+                sessionId = _orchestrator ? _orchestrator.currentSessionId : null,
                 isServer = _networkManager && _networkManager.isServer,
                 isClient = _networkManager && _networkManager.isClient,
                 serverState = _networkManager ? _networkManager.serverState.ToString() : "<none>",

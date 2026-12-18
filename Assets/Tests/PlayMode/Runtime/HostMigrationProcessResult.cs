@@ -9,6 +9,11 @@ namespace PurrNet.HostMigration.Tests.PlayMode
         public string role;
         public int clientIndex;
         public string localPlayer;
+        // The PlayerID this process first joined with; a migration keeps it.
+        public string firstLocalPlayer;
+        // Who this process says hosts, and the session, when it finished. Every survivor must agree.
+        public string hostPlayer;
+        public string sessionId;
         public bool isServer;
         public bool isClient;
         public string serverState;
