@@ -987,17 +987,19 @@ namespace PurrNet.HostMigration
 
             lastPlan = plan;
             SetActiveMigration(plan, context);
-            if (!TryRaisePlanEvent(planSelected, plan, "planSelected", out failure))
+            if (!TryRaisePlanEvent(planSelected, plan, "planSelected", out failure, out var ended))
             {
-                FinishMigrationFailure(plan, context, failure);
+                if (!ended)
+                    FinishMigrationFailure(plan, context, failure);
                 yield break;
             }
 
             var transitionEvent = plan.shouldPromote ? beforePromote : beforeTransfer;
             var transitionEventName = plan.shouldPromote ? "beforePromote" : "beforeTransfer";
-            if (!TryRaisePlanEvent(transitionEvent, plan, transitionEventName, out failure))
+            if (!TryRaisePlanEvent(transitionEvent, plan, transitionEventName, out failure, out ended))
             {
-                FinishMigrationFailure(plan, context, failure);
+                if (!ended)
+                    FinishMigrationFailure(plan, context, failure);
                 yield break;
             }
 
@@ -1299,9 +1301,10 @@ namespace PurrNet.HostMigration
 
             lastPlan = plan;
             SetActiveMigration(plan, context);
-            if (!TryRaisePlanEvent(planSelected, plan, "planSelected", out failure))
+            if (!TryRaisePlanEvent(planSelected, plan, "planSelected", out failure, out var ended))
             {
-                FinishHostHandoffFailure(plan, context, failure);
+                if (!ended)
+                    FinishHostHandoffFailure(plan, context, failure);
                 yield break;
             }
 
@@ -2249,16 +2252,30 @@ namespace PurrNet.HostMigration
         // comes back with a new PlayerID, which looks like a late joiner while its old ID times out on the roster.
         private void WarnIfCookieScopeDropsPlayerIds()
         {
-            if (!_networkManager || _cookieScopeWarnedFor == _networkManager ||
-                _networkManager.cookieScope != CookieScope.LiveWithConnection)
+            if (!_networkManager || _cookieScopeWarnedFor == _networkManager)
                 return;
 
-            _cookieScopeWarnedFor = _networkManager;
-            Debug.LogWarning(
-                $"[HostMigration] NetworkManager '{_networkManager.name}' uses Cookie Scope LiveWithConnection. " +
-                "Host migration reconnects every player, so each one comes back with a new PlayerID and its old " +
-                "ID waits on the roster until it times out. Use LiveWithProcess or StorePersistently to keep " +
-                "PlayerIDs across a migration.", this);
+            if (_networkManager.cookieScope == CookieScope.LiveWithConnection)
+            {
+                _cookieScopeWarnedFor = _networkManager;
+                Debug.LogWarning(
+                    $"[HostMigration] NetworkManager '{_networkManager.name}' uses Cookie Scope LiveWithConnection. " +
+                    "Host migration reconnects every player, so each one except the new host comes back with a new " +
+                    "PlayerID and its old ID waits on the roster until it times out. Use LiveWithProcess or " +
+                    "StorePersistently to keep PlayerIDs across a migration.", this);
+                return;
+            }
+
+            var rules = _networkManager.networkRules;
+            if (rules && !rules.ShouldSharePlayerCookiesWithPeers())
+            {
+                _cookieScopeWarnedFor = _networkManager;
+                Debug.LogWarning(
+                    $"[HostMigration] NetworkManager '{_networkManager.name}': Share Player Cookies With Peers is " +
+                    "off, so the new host cannot recognise returning players. Each one except the new host comes " +
+                    "back with a new PlayerID and loses what it owned. Turn it on in Network Rules > Host Migration " +
+                    "Rules.", this);
+            }
         }
 
         private void UnbindNetworkManager()
@@ -2617,8 +2634,12 @@ namespace PurrNet.HostMigration
                 EndMigration("This player left during the host migration.");
         }
 
+        // Counts migrations ended from outside the running coroutine, which keeps running until its next yield.
+        private int _migrationRun;
+
         private void EndMigration(string reason)
         {
+            _migrationRun++;
             if (_preparationWorker != null)
             {
                 StopCoroutine(_preparationWorker);
@@ -4104,13 +4125,16 @@ namespace PurrNet.HostMigration
             }
         }
 
+        // ended: a callback ended this migration itself (the player left), so the caller stops without reporting more.
         private bool TryRaisePlanEvent(Action<HostMigrationPlan> handlers, HostMigrationPlan plan,
-            string eventName, out string failure)
+            string eventName, out string failure, out bool ended)
         {
             failure = null;
+            ended = false;
             if (handlers == null)
                 return true;
 
+            var run = _migrationRun;
             foreach (Action<HostMigrationPlan> callback in handlers.GetInvocationList())
             {
                 try
@@ -4121,6 +4145,12 @@ namespace PurrNet.HostMigration
                 {
                     failure ??= $"Host migration {eventName} callback failed: {e.Message}";
                     Debug.LogException(e, this);
+                }
+
+                if (run != _migrationRun || !_migrationActive)
+                {
+                    ended = true;
+                    return false;
                 }
             }
 

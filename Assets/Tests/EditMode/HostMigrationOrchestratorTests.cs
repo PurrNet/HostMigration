@@ -35,6 +35,42 @@ namespace PurrNet.HostMigration.Tests
         }
 
         [Test]
+        public void WarnsOnceWhenPlayerCookiesAreNotShared([Values(false, true)] bool shared)
+        {
+            var gameObject = new GameObject("HostMigrationCookieSharing");
+            var rules = ScriptableObject.CreateInstance<NetworkRules>();
+            try
+            {
+                var hostMigrationRules = typeof(NetworkRules).GetField("_hostMigrationRules",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                var value = (HostMigrationRules)hostMigrationRules.GetValue(rules);
+                value.migrateAsHost = true;
+                value.sharePlayerCookiesWithPeers = shared;
+                hostMigrationRules.SetValue(rules, value);
+
+                var manager = gameObject.AddComponent<NetworkManager>();
+                manager.cookieScope = PurrNet.Modules.CookieScope.LiveWithProcess;
+                manager.SetNetworkRules(rules);
+
+                if (!shared)
+                {
+                    LogAssert.Expect(LogType.Warning,
+                        new System.Text.RegularExpressions.Regex("Share Player Cookies With Peers is off.*new PlayerID"));
+                }
+
+                HostMigrationOrchestrator.EnsureConfigured(manager);
+                HostMigrationOrchestrator.EnsureConfigured(manager);
+
+                LogAssert.NoUnexpectedReceived();
+            }
+            finally
+            {
+                Object.DestroyImmediate(gameObject);
+                Object.DestroyImmediate(rules);
+            }
+        }
+
+        [Test]
         public void NoCookieWarningWhenPlayerIdsSurviveTheConnection()
         {
             var gameObject = new GameObject("HostMigrationCookieScope");
@@ -3444,6 +3480,14 @@ namespace PurrNet.HostMigration.Tests
                 return retryFailedTransfers && plan.shouldTransfer;
             }
 
+            public bool retryFailedPreparations;
+
+            public override bool ShouldRetryAfterPreparationFailure(HostMigrationPlan plan,
+                HostMigrationContext context, string failure)
+            {
+                return retryFailedPreparations;
+            }
+
             public override bool CanHandle(HostMigrationContext context)
             {
                 return canHandle;
@@ -4226,6 +4270,60 @@ namespace PurrNet.HostMigration.Tests
             finally
             {
                 Object.DestroyImmediate(adapter);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator LeavingFromAPlanCallback_EndsTheMigrationOnce(
+            [Values("planSelected", "beforePromote")] string callback)
+        {
+            var rig = OrchestratorRig.Create();
+            var adapter = ScriptableObject.CreateInstance<ConfigurableAdapter>();
+            var aborted = 0;
+            var failed = 0;
+            var transitions = 0;
+            var laterCallbacks = 0;
+            try
+            {
+                var host = HostMigrationContextFactory.Player(1);
+                var local = HostMigrationContextFactory.Player(2);
+                var other = HostMigrationContextFactory.Player(3);
+                var stopRequested = typeof(HostMigrationOrchestrator).GetMethod("OnClientStopRequested",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                void Leave(HostMigrationPlan _) => stopRequested.Invoke(rig.orchestrator, null);
+
+                rig.orchestrator.migrationAborted += _ => aborted++;
+                rig.orchestrator.migrationFailed += _ => failed++;
+                rig.orchestrator.networkTransitionOverride = (_, _) =>
+                {
+                    transitions++;
+                    return Task.FromResult(HostMigrationTransitionOutcome.Success("connected"));
+                };
+                if (callback == "planSelected")
+                {
+                    rig.orchestrator.planSelected += Leave;
+                    rig.orchestrator.planSelected += _ => laterCallbacks++;
+                    rig.orchestrator.beforePromote += _ => laterCallbacks++;
+                }
+                else
+                {
+                    rig.orchestrator.beforePromote += Leave;
+                    rig.orchestrator.beforePromote += _ => laterCallbacks++;
+                }
+
+                LoseHost(rig, adapter, local, host, other);
+                yield return WaitUntilDone(rig);
+                yield return WaitFrames(3);
+
+                Assert.AreEqual(1, aborted, "Leaving ends the migration once.");
+                Assert.AreEqual(0, failed, "Leaving is not a failed migration.");
+                Assert.AreEqual(0, transitions, "A player who left must not take over the match.");
+                Assert.AreEqual(0, laterCallbacks, "Nothing of the migration runs after the player left.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(adapter);
+                rig.Destroy();
             }
         }
 
