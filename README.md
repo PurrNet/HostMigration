@@ -6,13 +6,21 @@ Works with PurrTransport, UDP and Steam peer-to-peer.
 
 ## Install
 
-Add this Git URL in Unity's Package Manager:
+Host Migration is free and open source (MIT). No PurrNet Studio subscription is required.
 
-```
-https://github.com/PurrNet/HostMigration.git?path=/Assets/Tool#dev
-```
+In Unity, open **Window → Package Manager**. For each URL below, select **+ → Install package from git URL**, paste the URL and click **Install**. Wait for the first package to finish before adding the second.
 
-Needs PurrNet `1.27.0-beta.14` or newer.
+1. PurrNet core `1.27.0`
+
+   ```text
+   https://github.com/PurrNet/PurrNet.git?path=/Assets/PurrNet#v1.27.0
+   ```
+
+2. Host Migration `1.0.1`
+
+   ```text
+   https://github.com/PurrNet/HostMigration.git?path=/Assets/Tool#v1.0.1
+   ```
 
 ## Setup
 
