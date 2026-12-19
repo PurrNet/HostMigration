@@ -7,7 +7,7 @@ player becomes the new host, gives a transport adapter a chance to prepare the r
 The package does not replicate game state. What survives a migration is what PurrNet and your packages keep on the
 promoted peer.
 
-Needs PurrNet `1.27.0-beta.14` or newer.
+Needs PurrNet `1.27.0` or newer.
 
 ## Basic setup
 
