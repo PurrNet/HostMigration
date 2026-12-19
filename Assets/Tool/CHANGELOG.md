@@ -1,3 +1,10 @@
+## [1.0.1](https://github.com/PurrNet/HostMigration/compare/v1.0.0...v1.0.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* require stable PurrNet 1.27.0 and pin the free Host Migration install ([a08bd79](https://github.com/PurrNet/HostMigration/commit/a08bd7918fa73d1c8371abc4c7fdf68ca48460f4))
+
 # 1.0.0 (2026-12-18)
 
 
