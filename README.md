@@ -1,16 +1,16 @@
-# PurrNet Host Migration
+# Host Migration for PurrNet Lion
 
-Keeps a [PurrNet](https://github.com/PurrNet/PurrNet) match going when the host leaves. Another player becomes the host and everyone else reconnects to them.
+Keeps a [PurrNet Lion](https://github.com/PurrNet/PurrNet) match going when the host leaves. Another player becomes the host and everyone else reconnects.
 
-Works with PurrTransport, UDP and Steam peer-to-peer.
+- Works with PurrTransport, UDP and Steam peer-to-peer
+- Free and open source (MIT)
+- Not needed with [PurrNet Cheetah](https://purrnet.dev/docs/cheetah), which has host migration built in
 
 ## Install
 
-Host Migration is free and open source (MIT). No PurrNet Studio subscription is required.
+In Unity, open **Window → Package Manager → + → Install package from git URL**. Add these one at a time:
 
-In Unity, open **Window → Package Manager**. For each URL below, select **+ → Install package from git URL**, paste the URL and click **Install**. Wait for the first package to finish before adding the second.
-
-1. PurrNet core `1.27.0`
+1. PurrNet Lion `1.27.0`
 
    ```text
    https://github.com/PurrNet/PurrNet.git?path=/Assets/PurrNet#v1.27.0
@@ -27,9 +27,7 @@ In Unity, open **Window → Package Manager**. For each URL below, select **+ �
 1. Add `HostMigrationOrchestrator` to your `NetworkManager` object.
 2. In your Network Rules, under **Host Migration Rules**, turn on **Migrate As Host** and **Share Player Cookies With Peers**.
 
-If the host crashes or loses connection, migration now starts by itself.
-
-If the host wants to leave, hand over first:
+Migration now starts by itself when the host crashes or disconnects. If the host wants to leave, hand over first:
 
 ```csharp
 orchestrator.BeginHostHandoff();
@@ -37,16 +35,13 @@ orchestrator.BeginHostHandoff();
 
 ## Good to know
 
-- The new host can only keep what it already had. Anything hidden from that player is lost.
-- To leave for good, call `StopClient()`. It also ends a migration that is running.
+- The new host only keeps what it already had. Anything hidden from that player is lost.
+- `StopClient()` leaves for good and ends a running migration.
 - Kicked players don't migrate.
-- In the **1.1 preview**, browser (WebGL) players can only host through the relay. On other transports they are never picked as host. To keep
-  other players from hosting, turn off **Allow Hosting** on their orchestrator.
-- On UDP and Steam, a player whose internet drops for more than a few seconds can end up hosting an empty match. The relay prevents this.
-- On UDP, players can see each other's IP addresses, and the new host has to be reachable (open port).
+- **UDP and Steam:** a player whose internet drops for a few seconds can end up hosting an empty match. The relay prevents this.
+- **UDP:** players can see each other's IP addresses, and the new host needs an open port.
+- **1.1 preview:** browser (WebGL) players can only host through the relay. Turn off **Allow Hosting** on a player's orchestrator to stop them from hosting.
 
-See the [1.0.1 guide](https://github.com/PurrNet/HostMigration/blob/v1.0.1/Assets/Tool/README.md) for events, custom host selection and other transports.
+## Links
 
-## License
-
-[MIT](LICENSE)
+[Docs](https://purrnet.dev/docs/systems-and-modules/host-migration) · [1.0.1 guide](https://github.com/PurrNet/HostMigration/blob/v1.0.1/Assets/Tool/README.md) · [Discord](https://discord.gg/HnNKdkq9ta) · [MIT license](LICENSE)

@@ -1,13 +1,13 @@
-# PurrNet Host Migration
+# Host Migration for PurrNet Lion
 
-PurrNet Host Migration is a small orchestration layer on top of PurrNet's built-in host migration. It decides which
+This package is a small orchestration layer on top of PurrNet Lion's built-in host migration. It decides which
 player becomes the new host, gives a transport adapter a chance to prepare the route, then drives
 `NetworkManager.PromoteToServer()` on the elected peer and `NetworkManager.TransferToNewServer()` on everyone else.
 
 The package does not replicate game state. What survives a migration is what PurrNet and your packages keep on the
 promoted peer.
 
-Needs PurrNet `1.27.0` or newer.
+Needs PurrNet Lion `1.27.0` or newer.
 
 ## Basic setup
 
